@@ -82,13 +82,52 @@ BEGIN
   END IF;
 END $$;
 
--- 5. RLS and role grants for new tables
+-- One-time idempotent backfill so pre-migration finalized messages remain searchable/recallable
+INSERT INTO agent.ui_chat_memory_chunks (
+  id,
+  tenant_id,
+  owner_user_id,
+  workspace_id,
+  space_id,
+  channel_id,
+  thread_id,
+  source_message_id,
+  role,
+  chunk_text,
+  content_digest,
+  created_at,
+  updated_at
+)
+SELECT
+  gen_random_uuid(),
+  m.tenant_id,
+  m.owner_user_id,
+  m.workspace_id,
+  m.space_id,
+  m.channel_id,
+  m.thread_id,
+  m.id,
+  m.role,
+  left(btrim(m.content), 2400),
+  md5(left(btrim(m.content), 2400)),
+  m.created_at,
+  m.created_at
+FROM agent.ui_messages m
+WHERE m.role IN ('user', 'assistant')
+  AND m.delivery_status = 'final'
+  AND length(btrim(m.content)) > 0
+ON CONFLICT (tenant_id, source_message_id) DO NOTHING;
+
+-- 5. RLS and role grants for new tables (owner_user_id + tenant_id isolation enforced on all roles)
+REVOKE ALL ON agent.ui_channel_compactions, agent.ui_chat_memory_chunks FROM PUBLIC;
+
 ALTER TABLE agent.ui_channel_compactions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent.ui_channel_compactions FORCE ROW LEVEL SECURITY;
 
 ALTER TABLE agent.ui_chat_memory_chunks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent.ui_chat_memory_chunks FORCE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS ui_channel_compactions_api_isolation ON agent.ui_channel_compactions;
 CREATE POLICY ui_channel_compactions_api_isolation ON agent.ui_channel_compactions
   TO aiagent_api
   USING (
@@ -100,19 +139,24 @@ CREATE POLICY ui_channel_compactions_api_isolation ON agent.ui_channel_compactio
     AND owner_user_id = nullif(current_setting('aiagent.owner_user_id', true), '')::uuid
   );
 
+DROP POLICY IF EXISTS ui_channel_compactions_runtime_rw ON agent.ui_channel_compactions;
 CREATE POLICY ui_channel_compactions_runtime_rw ON agent.ui_channel_compactions
   TO aiagent_runtime
   USING (
     tenant_id = nullif(current_setting('aiagent.tenant_id', true), '')::uuid
+    AND owner_user_id = nullif(current_setting('aiagent.owner_user_id', true), '')::uuid
   )
   WITH CHECK (
     tenant_id = nullif(current_setting('aiagent.tenant_id', true), '')::uuid
+    AND owner_user_id = nullif(current_setting('aiagent.owner_user_id', true), '')::uuid
   );
 
+DROP POLICY IF EXISTS ui_channel_compactions_ops_read ON agent.ui_channel_compactions;
 CREATE POLICY ui_channel_compactions_ops_read ON agent.ui_channel_compactions
   FOR SELECT TO aiagent_ops
   USING (true);
 
+DROP POLICY IF EXISTS ui_chat_memory_chunks_api_isolation ON agent.ui_chat_memory_chunks;
 CREATE POLICY ui_chat_memory_chunks_api_isolation ON agent.ui_chat_memory_chunks
   TO aiagent_api
   USING (
@@ -124,21 +168,27 @@ CREATE POLICY ui_chat_memory_chunks_api_isolation ON agent.ui_chat_memory_chunks
     AND owner_user_id = nullif(current_setting('aiagent.owner_user_id', true), '')::uuid
   );
 
+DROP POLICY IF EXISTS ui_chat_memory_chunks_runtime_rw ON agent.ui_chat_memory_chunks;
 CREATE POLICY ui_chat_memory_chunks_runtime_rw ON agent.ui_chat_memory_chunks
   TO aiagent_runtime
   USING (
     tenant_id = nullif(current_setting('aiagent.tenant_id', true), '')::uuid
+    AND owner_user_id = nullif(current_setting('aiagent.owner_user_id', true), '')::uuid
   )
   WITH CHECK (
     tenant_id = nullif(current_setting('aiagent.tenant_id', true), '')::uuid
+    AND owner_user_id = nullif(current_setting('aiagent.owner_user_id', true), '')::uuid
   );
 
+DROP POLICY IF EXISTS ui_chat_memory_chunks_tool_gateway_select ON agent.ui_chat_memory_chunks;
 CREATE POLICY ui_chat_memory_chunks_tool_gateway_select ON agent.ui_chat_memory_chunks
   FOR SELECT TO aiagent_tool_gateway
   USING (
     tenant_id = nullif(current_setting('aiagent.tenant_id', true), '')::uuid
+    AND owner_user_id = nullif(current_setting('aiagent.owner_user_id', true), '')::uuid
   );
 
+DROP POLICY IF EXISTS ui_chat_memory_chunks_ops_read ON agent.ui_chat_memory_chunks;
 CREATE POLICY ui_chat_memory_chunks_ops_read ON agent.ui_chat_memory_chunks
   FOR SELECT TO aiagent_ops
   USING (true);
@@ -148,8 +198,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON agent.ui_channel_compactions, agent.ui_c
 GRANT SELECT ON agent.ui_chat_memory_chunks TO aiagent_tool_gateway;
 GRANT SELECT ON agent.ui_channel_compactions, agent.ui_chat_memory_chunks TO aiagent_ops;
 
--- 6. Read-only grants & RLS policies on ui_spaces / ui_channels / ui_threads for runtime & tool_gateway
--- so cross-chat indirect recall and direct read-only tools (chat_history_search / chat_read) work safely.
+-- 6. Read-only grants & owner-scoped RLS policies on ui_spaces / ui_channels / ui_threads
 GRANT SELECT ON agent.ui_spaces, agent.ui_channels, agent.ui_threads TO aiagent_runtime;
 GRANT SELECT ON agent.ui_spaces, agent.ui_channels, agent.ui_threads TO aiagent_tool_gateway;
 
@@ -158,13 +207,15 @@ DECLARE
   tbl text;
 BEGIN
   FOREACH tbl IN ARRAY ARRAY['ui_spaces', 'ui_channels', 'ui_threads'] LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON agent.%I', tbl || '_runtime_select', tbl);
     EXECUTE format(
-      'CREATE POLICY %I ON agent.%I FOR SELECT TO aiagent_runtime USING (tenant_id = nullif(current_setting(''aiagent.tenant_id'', true), '''')::uuid)',
+      'CREATE POLICY %I ON agent.%I FOR SELECT TO aiagent_runtime USING (tenant_id = nullif(current_setting(''aiagent.tenant_id'', true), '''')::uuid AND owner_user_id = nullif(current_setting(''aiagent.owner_user_id'', true), '''')::uuid)',
       tbl || '_runtime_select',
       tbl
     );
+    EXECUTE format('DROP POLICY IF EXISTS %I ON agent.%I', tbl || '_tool_gateway_select', tbl);
     EXECUTE format(
-      'CREATE POLICY %I ON agent.%I FOR SELECT TO aiagent_tool_gateway USING (tenant_id = nullif(current_setting(''aiagent.tenant_id'', true), '''')::uuid)',
+      'CREATE POLICY %I ON agent.%I FOR SELECT TO aiagent_tool_gateway USING (tenant_id = nullif(current_setting(''aiagent.tenant_id'', true), '''')::uuid AND owner_user_id = nullif(current_setting(''aiagent.owner_user_id'', true), '''')::uuid)',
       tbl || '_tool_gateway_select',
       tbl
     );

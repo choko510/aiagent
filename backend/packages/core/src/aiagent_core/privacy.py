@@ -2661,7 +2661,8 @@ class PrivacyService:
                 f"""
                 SELECT id, space_id, channel_id, thread_id, tenant_id,
                        owner_user_id, workspace_id, role, content, task_id,
-                       run_id, created_at
+                       run_id, referenced_channel_ids_json, referenced_message_ids_json,
+                       created_at
                 FROM agent.ui_messages
                 WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}
                 ORDER BY created_at ASC, id ASC
@@ -4949,15 +4950,22 @@ class PrivacyService:
             msg_rem = 0
             msg_ids: list[str] = []
             msg_scope_sql, msg_scope_args = self._row_scope_filter("pg_ui_messages", cutoff_at, approved_scope)
+            chunk_scope_sql = msg_scope_sql.replace("id = ANY", "source_message_id = ANY")
+            comp_scope_sql = (
+                " AND (last_covered_created_at IS NULL OR last_covered_created_at <= %s)"
+                if cutoff_at is not None
+                else ""
+            )
+            comp_scope_args: tuple[Any, ...] = (cutoff_at,) if cutoff_at is not None else ()
             for oid in owner_ids:
                 conn.execute("SELECT set_config('aiagent.owner_user_id', %s, true)", (oid,))
                 conn.execute(
-                    f"DELETE FROM agent.ui_chat_memory_chunks WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}{msg_scope_sql}",
+                    f"DELETE FROM agent.ui_chat_memory_chunks WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}{chunk_scope_sql}",
                     (tenant_id, oid, *ws_args, *msg_scope_args),
                 )
                 conn.execute(
-                    f"DELETE FROM agent.ui_channel_compactions WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}",
-                    (tenant_id, oid, *ws_args),
+                    f"DELETE FROM agent.ui_channel_compactions WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}{comp_scope_sql}",
+                    (tenant_id, oid, *ws_args, *comp_scope_args),
                 )
                 del_rows = conn.execute(
                     f"DELETE FROM agent.ui_messages WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}{msg_scope_sql} RETURNING id",
@@ -4969,7 +4977,19 @@ class PrivacyService:
                     f"SELECT count(*) AS cnt FROM agent.ui_messages WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}{msg_scope_sql}",
                     (tenant_id, oid, *ws_args, *msg_scope_args),
                 ).fetchone()
-                msg_rem += int(vr["cnt"]) if vr else 0
+                vr_chunks = conn.execute(
+                    f"SELECT count(*) AS cnt FROM agent.ui_chat_memory_chunks WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}{chunk_scope_sql}",
+                    (tenant_id, oid, *ws_args, *msg_scope_args),
+                ).fetchone()
+                vr_comp = conn.execute(
+                    f"SELECT count(*) AS cnt FROM agent.ui_channel_compactions WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}{comp_scope_sql}",
+                    (tenant_id, oid, *ws_args, *comp_scope_args),
+                ).fetchone()
+                msg_rem += (
+                    (int(vr["cnt"]) if vr else 0)
+                    + (int(vr_chunks["cnt"]) if vr_chunks else 0)
+                    + (int(vr_comp["cnt"]) if vr_comp else 0)
+                )
             _upsert_db_step("pg_ui_messages", msg_del, msg_rem, deleted_ids=msg_ids)
 
         if "pg_ui_notes" in targets:
@@ -7476,6 +7496,17 @@ class PrivacyService:
                                 (tid, oid, cutoff, held_workspace_ids, remaining),
                             )
                             n_m = max(0, cur_m.rowcount)
+                            if n_m > 0:
+                                conn.execute(
+                                    """
+                                    DELETE FROM agent.ui_channel_compactions
+                                    WHERE tenant_id = %s
+                                      AND owner_user_id = %s
+                                      AND (last_covered_created_at IS NULL OR last_covered_created_at < %s)
+                                      AND NOT (workspace_id = ANY(%s::uuid[]))
+                                    """,
+                                    (tid, oid, cutoff, held_workspace_ids),
+                                )
                             cat_deleted += n_m
                             remaining -= n_m
 

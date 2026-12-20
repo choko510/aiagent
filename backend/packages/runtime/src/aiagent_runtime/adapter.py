@@ -544,17 +544,17 @@ class DeepAgentsRuntime:
         query_text = ""
         rows: list[dict[str, Any]] = []
         try:
-            with self.db.conn() as c:
-                c.execute("SELECT set_config('aiagent.tenant_id', %s, true)", (claim.tenant_id,))
+            with self.db.tx(tenant=claim.tenant_id) as c:
                 c.execute("SELECT set_config('aiagent.owner_user_id', %s, true)", (claim.owner_user_id,))
                 origin = c.execute(
                     "SELECT m.workspace_id::text AS workspace_id, m.space_id::text AS space_id,"
                     " m.channel_id::text AS channel_id, sp.cross_chat_recall_scope"
                     " FROM agent.ui_messages m"
                     " JOIN agent.ui_spaces sp ON sp.id = m.space_id AND sp.tenant_id = m.tenant_id"
-                    " WHERE m.tenant_id = %s::uuid AND m.task_id = %s::uuid AND m.role = 'user'"
+                    " WHERE m.tenant_id = %s::uuid AND m.owner_user_id = %s::uuid"
+                    " AND m.task_id = %s::uuid AND m.role = 'user'"
                     " ORDER BY m.created_at DESC LIMIT 1",
-                    (claim.tenant_id, claim.task_id),
+                    (claim.tenant_id, claim.owner_user_id, claim.task_id),
                 ).fetchone()
                 if origin is None:
                     return ""
@@ -623,15 +623,24 @@ class DeepAgentsRuntime:
 
         if os.environ.get("AIAGENT_CROSS_CHAT_TOOLS_ENABLED", "1").strip() == "0":
             return False
+        from aiagent_core.chat_context import normalize_recall_scope
+
         try:
-            with self.db.conn() as c:
-                c.execute("SELECT set_config('aiagent.tenant_id', %s, true)", (claim.tenant_id,))
+            with self.db.tx(tenant=claim.tenant_id) as c:
                 c.execute("SELECT set_config('aiagent.owner_user_id', %s, true)", (claim.owner_user_id,))
                 row = c.execute(
-                    "SELECT 1 FROM agent.ui_messages WHERE tenant_id = %s::uuid AND task_id = %s::uuid LIMIT 1",
-                    (claim.tenant_id, claim.task_id),
+                    "SELECT sp.cross_chat_recall_scope"
+                    " FROM agent.ui_messages m"
+                    " JOIN agent.ui_spaces sp ON sp.id = m.space_id AND sp.tenant_id = m.tenant_id"
+                    " WHERE m.tenant_id = %s::uuid AND m.owner_user_id = %s::uuid"
+                    " AND m.task_id = %s::uuid"
+                    " ORDER BY m.created_at DESC LIMIT 1",
+                    (claim.tenant_id, claim.owner_user_id, claim.task_id),
                 ).fetchone()
-                return row is not None
+                if row is None:
+                    return False
+                scope = normalize_recall_scope(row.get("cross_chat_recall_scope"), default="workspace")
+                return scope != "off"
         except Exception:
             return False
 
@@ -885,6 +894,7 @@ class DeepAgentsRuntime:
                 refresh_live_state=refresh_live_state,
                 db=self.db,
             )
+        chat_history_active = self._is_ui_chat_task(claim)
         dynamic_tool_names: set[str] = set()
         if skills:
             dynamic_tool_names.add("skill_read")
@@ -892,6 +902,9 @@ class DeepAgentsRuntime:
             dynamic_tool_names.add("ingest_file_readonly")
         if connectors:
             dynamic_tool_names.add("connector_invoke_readonly")
+        if chat_history_active:
+            dynamic_tool_names.add("chat_history_search")
+            dynamic_tool_names.add("chat_read")
         for name in cap_tools:
             if name in STUBS:
                 dynamic_tool_names.add(name)
@@ -923,7 +936,11 @@ class DeepAgentsRuntime:
             *([STUBS["ingest_file_readonly"]] if artifacts else []),
             *([STUBS["connector_invoke_readonly"]] if connectors else []),
             *([STUBS["run_sandbox_pipeline"]] if pipeline_active else []),
-            *([STUBS["chat_history_search"], STUBS["chat_read"]] if self._is_ui_chat_task(claim) else []),
+            *(
+                [STUBS[n] for n in ("chat_history_search", "chat_read") if n in allowed_tools]
+                if chat_history_active
+                else []
+            ),
             *(STUBS[name] for name in cap_tools if name in STUBS),
         ]
         feedback_prompt = self._load_feedback_prompt(claim)

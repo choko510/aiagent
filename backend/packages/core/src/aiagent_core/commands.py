@@ -158,10 +158,10 @@ def create_task_tx(
             text = raw_content.strip()
             if not text:
                 continue
-            if kind == "summary" and not validated_rows and prior_summary_text is None:
-                prior_summary_text = text
+            if kind == "summary":
+                prior_summary_text = f"{prior_summary_text}\n{text}" if prior_summary_text else text
                 continue
-            validated_rows.append({"kind": "assistant" if kind == "summary" else kind, "content": text})
+            validated_rows.append({"kind": kind, "content": text})
 
         history_budget = resolve_history_token_budget(resolved_models[0])
         built = build_token_budgeted_history(
@@ -170,8 +170,15 @@ def create_task_tx(
             token_budget=history_budget,
             existing_compaction={"summary_text": prior_summary_text} if prior_summary_text else None,
         )
+        # Persist summary entries with entry_kind='user' (retaining the [Earlier Conversation Summary] header)
+        # so control.transcript() -> from_neutral() -> verify_against_head() passes them cleanly to the LLM.
         sanitized_history = [
-            {"kind": entry["kind"], "content": entry["content"], "tool_calls": []} for entry in built.entries
+            {
+                "kind": "user" if entry["kind"] == "summary" else entry["kind"],
+                "content": entry["content"],
+                "tool_calls": [],
+            }
+            for entry in built.entries
         ]
 
     all_entries = [*sanitized_history, {"kind": "user", "content": goal, "tool_calls": []}]

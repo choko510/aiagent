@@ -894,12 +894,39 @@ class ChatHistoryExecutor:
 
             c.execute("SELECT set_config('aiagent.owner_user_id', %s, true)", (owner_user_id,))
 
-            if "query" in args and isinstance(args.get("query"), str):
+            # Enforce originating chat/space cross_chat_recall_scope ('off' | 'space' | 'workspace')
+            from aiagent_core.chat_context import normalize_recall_scope
+
+            enforced_space_id: str | None = None
+            if task_id:
+                origin_row = c.execute(
+                    "SELECT m.space_id::text AS space_id, sp.cross_chat_recall_scope"
+                    " FROM agent.ui_messages m"
+                    " JOIN agent.ui_spaces sp ON sp.id = m.space_id AND sp.tenant_id = m.tenant_id"
+                    " WHERE m.tenant_id = %s AND m.owner_user_id = %s AND m.task_id = %s"
+                    " ORDER BY m.created_at DESC LIMIT 1",
+                    (tenant_id, owner_user_id, task_id),
+                ).fetchone()
+                if origin_row is not None:
+                    scope = normalize_recall_scope(origin_row.get("cross_chat_recall_scope"), default="workspace")
+                    if scope == "off":
+                        raise ExecutorFailed("CROSS_CHAT_RECALL_DISABLED")
+                    if scope == "space":
+                        enforced_space_id = str(origin_row["space_id"])
+
+            tool_name = str(ctx.get("tool") or "").strip()
+            is_search = (
+                tool_name == "chat_history_search"
+                if tool_name in ("chat_history_search", "chat_read")
+                else ("query" in args and isinstance(args.get("query"), str))
+            )
+            if is_search:
                 return self._search_chats(
                     c,
                     tenant_id=tenant_id,
                     owner_user_id=owner_user_id,
                     workspace_id=workspace_id,
+                    enforced_space_id=enforced_space_id,
                     args=args,
                     rank_fn=rank_indirect_recall_chunks,
                 )
@@ -908,17 +935,33 @@ class ChatHistoryExecutor:
                 tenant_id=tenant_id,
                 owner_user_id=owner_user_id,
                 workspace_id=workspace_id,
+                enforced_space_id=enforced_space_id,
                 args=args,
                 redact_fn=redact_secrets,
             )
 
     @staticmethod
+    def _parse_opt_uuid(raw: Any, err_code: str) -> str | None:
+        if raw is None:
+            return None
+        if not isinstance(raw, str) or not raw.strip():
+            raise ExecutorFailed(err_code)
+        import uuid as _uuid
+
+        try:
+            return str(_uuid.UUID(raw.strip()))
+        except ValueError as exc:
+            raise ExecutorFailed(err_code) from exc
+
+    @classmethod
     def _search_chats(
+        cls,
         c: Any,
         *,
         tenant_id: str,
         owner_user_id: str,
         workspace_id: str,
+        enforced_space_id: str | None = None,
         args: dict[str, Any],
         rank_fn: Any,
     ) -> dict[str, Any]:
@@ -926,9 +969,13 @@ class ChatHistoryExecutor:
         if not query:
             raise ExecutorFailed("INVALID_QUERY")
         limit = max(1, min(20, int(args.get("limit") or 8)))
-        space_id = str(args["spaceId"]) if isinstance(args.get("spaceId"), str) else None
-        channel_id = str(args["channelId"]) if isinstance(args.get("channelId"), str) else None
-        exclude_channel_id = str(args["excludeChannelId"]) if isinstance(args.get("excludeChannelId"), str) else None
+        space_id = cls._parse_opt_uuid(args.get("spaceId"), "INVALID_QUERY")
+        channel_id = cls._parse_opt_uuid(args.get("channelId"), "INVALID_QUERY")
+        exclude_channel_id = cls._parse_opt_uuid(args.get("excludeChannelId"), "INVALID_QUERY")
+        if enforced_space_id is not None:
+            if space_id is not None and space_id != enforced_space_id:
+                raise ExecutorFailed("CROSS_CHAT_SCOPE_RESTRICTED")
+            space_id = enforced_space_id
 
         filters = [
             "m.tenant_id = %s",
@@ -999,21 +1046,23 @@ class ChatHistoryExecutor:
             ],
         }
 
-    @staticmethod
+    @classmethod
     def _read_chat(
+        cls,
         c: Any,
         *,
         tenant_id: str,
         owner_user_id: str,
         workspace_id: str,
+        enforced_space_id: str | None = None,
         args: dict[str, Any],
         redact_fn: Any,
     ) -> dict[str, Any]:
-        channel_id = str(args.get("channelId") or "").strip()
+        channel_id = cls._parse_opt_uuid(args.get("channelId"), "INVALID_CHANNEL_ID")
         if not channel_id:
             raise ExecutorFailed("INVALID_CHANNEL_ID")
-        thread_id = str(args["threadId"]) if isinstance(args.get("threadId"), str) else None
-        around_id = str(args["aroundMessageId"]) if isinstance(args.get("aroundMessageId"), str) else None
+        thread_id = cls._parse_opt_uuid(args.get("threadId"), "INVALID_CHANNEL_ID")
+        around_id = cls._parse_opt_uuid(args.get("aroundMessageId"), "INVALID_CHANNEL_ID")
         limit = max(1, min(100, int(args.get("limit") or 40)))
 
         ch = c.execute(
@@ -1026,6 +1075,8 @@ class ChatHistoryExecutor:
         ).fetchone()
         if ch is None:
             raise ExecutorFailed("CHAT_NOT_FOUND")
+        if enforced_space_id is not None and str(ch["space_id"]) != enforced_space_id:
+            raise ExecutorFailed("CROSS_CHAT_SCOPE_RESTRICTED")
 
         thread_cond = "AND thread_id = %s" if thread_id else "AND thread_id IS NULL"
         base_params: list[Any] = [tenant_id, owner_user_id, workspace_id, channel_id]

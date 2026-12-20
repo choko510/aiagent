@@ -477,9 +477,9 @@ def _canonical_message_request_sha256(
         "model": selected_model,
     }
     if referenced_channel_ids:
-        payload["referencedChannelIds"] = [x.lower() for x in referenced_channel_ids]
+        payload["referencedChannelIds"] = sorted({x.lower() for x in referenced_channel_ids})
     if referenced_message_ids:
-        payload["referencedMessageIds"] = [x.lower() for x in referenced_message_ids]
+        payload["referencedMessageIds"] = sorted({x.lower() for x in referenced_message_ids})
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
@@ -497,13 +497,13 @@ def _message_dto_matches_request(
 ) -> bool:
     if existing["content"] != content or existing["threadId"] != thread_id or existing["role"] != role:
         return False
-    if [x.lower() for x in (existing.get("referencedChannelIds") or [])] != [
-        x.lower() for x in (referenced_channel_ids or [])
-    ]:
+    if sorted({x.lower() for x in (existing.get("referencedChannelIds") or [])}) != sorted(
+        {x.lower() for x in (referenced_channel_ids or [])}
+    ):
         return False
-    if [x.lower() for x in (existing.get("referencedMessageIds") or [])] != [
-        x.lower() for x in (referenced_message_ids or [])
-    ]:
+    if sorted({x.lower() for x in (existing.get("referencedMessageIds") or [])}) != sorted(
+        {x.lower() for x in (referenced_message_ids or [])}
+    ):
         return False
     ex_arts = [str(x).lower() for x in (existing.get("artifactIds") or [])]
     if ex_arts != [a.lower() for a in artifact_ids]:
@@ -1453,43 +1453,36 @@ class PostgresUiSpacesStore:
         )
         if built.compacted and built.compaction_snapshot is not None:
             snap = built.compaction_snapshot
-            if comp_row is not None:
-                c.execute(
-                    "UPDATE agent.ui_channel_compactions"
-                    " SET summary_text=%s, covered_message_count=%s, last_covered_message_id=%s,"
-                    " last_covered_created_at=%s, token_estimate=%s, updated_at=now()"
-                    " WHERE id=%s AND tenant_id=%s",
-                    (
-                        snap.summary_text,
-                        snap.covered_message_count,
-                        snap.last_covered_message_id,
-                        snap.last_covered_created_at,
-                        snap.token_estimate,
-                        comp_row["id"],
-                        s.tenant_id,
-                    ),
-                )
-            else:
-                c.execute(
-                    "INSERT INTO agent.ui_channel_compactions"
-                    " (id, tenant_id, owner_user_id, workspace_id, space_id, channel_id, thread_id,"
-                    " summary_text, covered_message_count, last_covered_message_id, last_covered_created_at, token_estimate)"
-                    " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                    (
-                        uuid7(),
-                        s.tenant_id,
-                        s.user_id,
-                        s.workspace_id,
-                        space_id,
-                        channel_id,
-                        thread_id,
-                        snap.summary_text,
-                        snap.covered_message_count,
-                        snap.last_covered_message_id,
-                        snap.last_covered_created_at,
-                        snap.token_estimate,
-                    ),
-                )
+            c.execute(
+                "INSERT INTO agent.ui_channel_compactions"
+                " (id, tenant_id, owner_user_id, workspace_id, space_id, channel_id, thread_id,"
+                " summary_text, covered_message_count, last_covered_message_id, last_covered_created_at, token_estimate)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+                " ON CONFLICT (tenant_id, owner_user_id, workspace_id, channel_id,"
+                " COALESCE(thread_id, '00000000-0000-0000-0000-000000000000'::uuid))"
+                " DO UPDATE SET"
+                " summary_text = EXCLUDED.summary_text,"
+                " covered_message_count = EXCLUDED.covered_message_count,"
+                " last_covered_message_id = EXCLUDED.last_covered_message_id,"
+                " last_covered_created_at = EXCLUDED.last_covered_created_at,"
+                " token_estimate = EXCLUDED.token_estimate,"
+                " updated_at = now()"
+                " WHERE EXCLUDED.covered_message_count >= agent.ui_channel_compactions.covered_message_count",
+                (
+                    uuid7(),
+                    s.tenant_id,
+                    s.user_id,
+                    s.workspace_id,
+                    space_id,
+                    channel_id,
+                    thread_id,
+                    snap.summary_text,
+                    snap.covered_message_count,
+                    snap.last_covered_message_id,
+                    snap.last_covered_created_at,
+                    snap.token_estimate,
+                ),
+            )
         return built.entries
 
     def _index_chat_memory_chunk_tx(
@@ -1725,7 +1718,7 @@ class PostgresUiSpacesStore:
                 reply_text, delivery_status = _build_terminal_reply_text(
                     status, str(res_text) if res_text is not None else None, run.get("error_code")
                 )
-                c.execute(
+                upserted_asst = c.execute(
                     "INSERT INTO agent.ui_messages"
                     " (id, space_id, channel_id, thread_id, tenant_id, owner_user_id, workspace_id,"
                     "  role, content, task_id, run_id, reply_to_message_id, delivery_status)"
@@ -1736,7 +1729,8 @@ class PostgresUiSpacesStore:
                     " delivery_status = EXCLUDED.delivery_status,"
                     " reply_to_message_id = EXCLUDED.reply_to_message_id,"
                     " updated_at = now()"
-                    " WHERE agent.ui_messages.delivery_status <> 'final'",
+                    " WHERE agent.ui_messages.delivery_status <> 'final'"
+                    " RETURNING id",
                     (
                         uuid7(),
                         u_row["space_id"],
@@ -1751,23 +1745,18 @@ class PostgresUiSpacesStore:
                         u_row["id"],
                         delivery_status,
                     ),
-                )
-                if delivery_status == "final":
-                    asst_row = c.execute(
-                        "SELECT id FROM agent.ui_messages WHERE tenant_id=%s AND owner_user_id=%s AND run_id=%s AND role='assistant' LIMIT 1",
-                        (s.tenant_id, s.user_id, rid),
-                    ).fetchone()
-                    if asst_row is not None:
-                        self._index_chat_memory_chunk_tx(
-                            c,
-                            s,
-                            space_id=str(u_row["space_id"]),
-                            channel_id=str(u_row["channel_id"]),
-                            thread_id=str(u_row["thread_id"]) if u_row.get("thread_id") else None,
-                            source_message_id=str(asst_row["id"]),
-                            role="assistant",
-                            content=reply_text,
-                        )
+                ).fetchone()
+                if delivery_status == "final" and upserted_asst is not None:
+                    self._index_chat_memory_chunk_tx(
+                        c,
+                        s,
+                        space_id=str(u_row["space_id"]),
+                        channel_id=str(u_row["channel_id"]),
+                        thread_id=str(u_row["thread_id"]) if u_row.get("thread_id") else None,
+                        source_message_id=str(upserted_asst["id"]),
+                        role="assistant",
+                        content=reply_text,
+                    )
                 reconciled = True
             else:
                 chunk_rows = c.execute(
@@ -3922,13 +3911,13 @@ class InMemoryUiSpacesStore:
             "created_at": now,
             "updated_at": now,
         }
-        self.messages[msg_id] = row
-        if idempotency_key is not None:
-            self._idem_msg_hashes[(s.tenant_id, s.user_id, channel_id, idempotency_key)] = eff_hash
         if ref_ch_ids or ref_msg_ids:
             self.resolve_direct_chat_references(
                 s, referenced_channel_ids=ref_ch_ids, referenced_message_ids=ref_msg_ids
             )
+        self.messages[msg_id] = row
+        if idempotency_key is not None:
+            self._idem_msg_hashes[(s.tenant_id, s.user_id, channel_id, idempotency_key)] = eff_hash
         self.spaces[ch["space_id"]]["updated_at"] = now
         self.channels[channel_id]["updated_at"] = now
         return _message_dto(row), False
