@@ -1984,7 +1984,7 @@ pub fn render_studio_v2_html(state: &StudioV2WebState) -> String {
     };
 
     let mut html = format!(
-        r#"<section class="v2-studio" role="region" aria-label="Customization Studio 2.0" data-pending="{pending_attr}" data-candidate-release-id="{rel_id}" data-candidate-sha="{sha}"><h3>Customization Studio 2.0</h3><div class="v2-studio-prompt" data-prompt="{prompt}"><input id="v2-studio-prompt-input" type="text" class="v2-studio-input" value="{prompt}" placeholder="Describe your UI extension or theme..." aria-label="Studio 2.0 prompt" /><button type="button" class="v2-btn v2-touch-44" data-v2-studio-action="generate"{busy_disabled}>Generate Draft</button>"#
+        r#"<section class="v2-studio" role="region" aria-label="カスタマイズスタジオ 2.0" data-pending="{pending_attr}" data-candidate-release-id="{rel_id}" data-candidate-sha="{sha}"><div class="v2-card-head"><div><h3>カスタマイズスタジオ 2.0</h3><p class="v2-card-desc">プラットフォーム 2.0 準拠の UI 拡張機能・テーマをドラフト生成し、ダイジェスト検証後に有効化します。</p></div></div><div class="v2-studio-prompt" data-prompt="{prompt}"><input id="v2-studio-prompt-input" type="text" class="v2-studio-input" value="{prompt}" placeholder="作成したい UI 拡張機能やテーマの要望を入力..." aria-label="カスタマイズスタジオ 2.0 プロンプト" /><button type="button" class="v2-btn v2-btn-primary v2-touch-44" data-v2-studio-action="generate"{busy_disabled}>ドラフト生成</button>"#
     );
     if let Some(base_id) = &state.base_release_id {
         let safe_base = escape_html(base_id);
@@ -1992,7 +1992,7 @@ pub fn render_studio_v2_html(state: &StudioV2WebState) -> String {
             escape_html(state.expected_base_artifact_sha256.as_deref().unwrap_or(""));
         let _ = write!(
             html,
-            r#"<button type="button" class="v2-btn v2-touch-44" data-v2-studio-action="patch" data-base-release="{safe_base}" data-base-sha="{safe_base_sha}"{busy_disabled}>CAS Patch</button>"#
+            r#"<button type="button" class="v2-btn v2-touch-44" data-v2-studio-action="patch" data-base-release="{safe_base}" data-base-sha="{safe_base_sha}"{busy_disabled}>差分パッチ適用 (CAS)</button>"#
         );
     }
     html.push_str("</div>");
@@ -2000,7 +2000,7 @@ pub fn render_studio_v2_html(state: &StudioV2WebState) -> String {
     if let Some(pending) = &state.pending_operation {
         let _ = write!(
             html,
-            r#"<div class="v2-studio-status v2-pending" data-v2-pending="true" role="status" aria-live="polite">Pending: {}...</div>"#,
+            r#"<div class="v2-studio-status v2-pending" data-v2-pending="true" role="status" aria-live="polite">処理中: {}...</div>"#,
             HtmlEscaped(pending)
         );
     } else if let Some(status) = &state.last_status {
@@ -2077,12 +2077,12 @@ pub fn render_studio_v2_html(state: &StudioV2WebState) -> String {
         let caps_joined = escape_html(&state.candidate_requested_capabilities.join(", "));
         let _ = write!(
             html,
-            r#"<div class="v2-studio-caps" data-v2-requested-caps="{caps_joined}">Requested capabilities: <code>{caps_joined}</code></div>"#
+            r#"<div class="v2-studio-caps" data-v2-requested-caps="{caps_joined}">要求された権限: <code>{caps_joined}</code></div>"#
         );
     }
     let _ = write!(
         html,
-        r#"<div class="v2-studio-actions"><button type="button" class="v2-btn v2-touch-44" data-v2-studio-action="approve" data-release-id="{rel_id}" data-v2-approve-sha="{sha}"{disabled_attr}>Approve Digest</button><button type="button" class="v2-btn v2-touch-44" data-v2-studio-action="activate" data-release-id="{rel_id}" data-v2-approve-sha="{sha}"{activate_disabled}>Activate Release</button></div></section>"#
+        r#"<div class="v2-studio-actions"><button type="button" class="v2-btn v2-touch-44" data-v2-studio-action="approve" data-release-id="{rel_id}" data-v2-approve-sha="{sha}"{disabled_attr}>ダイジェスト承認</button><button type="button" class="v2-btn v2-btn-primary v2-touch-44" data-v2-studio-action="activate" data-release-id="{rel_id}" data-v2-approve-sha="{sha}"{activate_disabled}>リリースを有効化</button></div></section>"#
     );
     html
 }
@@ -2109,41 +2109,51 @@ pub fn render_extension_manager_html(state: &ExtensionManagerWebState) -> String
     let snap = escape_html(state.applied_snapshot_sha256.as_deref().unwrap_or("none"));
 
     let mut html = format!(
-        r#"<section class="v2-ext-manager" role="region" aria-label="Extension Manager"><h3>Extension Manager</h3><div class="v2-sync-bar" data-config-revision="{rev}" data-revocation-epoch="{epoch}" data-snapshot-sha="{snap}"><span>Revision {rev} · Epoch {epoch}</span><button type="button" class="v2-btn v2-touch-44" data-v2-mgr-action="sync">Sync Now</button><button type="button" class="v2-btn v2-touch-44" data-v2-mgr-action="promote-lkg">Promote LKG</button><button type="button" class="v2-btn v2-touch-44" data-v2-mgr-action="rollback">Rollback</button></div>"#
+        r#"<section class="v2-ext-manager" role="region" aria-label="拡張機能マネージャー"><div class="v2-card-head"><div><h3>拡張機能マネージャー</h3><p class="v2-card-desc">インストール済みの UI 拡張機能の同期・有効化・隔離・ロールバックを管理します。</p></div><span class="v2-meta-pill">リビジョン {rev} · エポック {epoch}</span></div><div class="v2-sync-bar" data-config-revision="{rev}" data-revocation-epoch="{epoch}" data-snapshot-sha="{snap}"><button type="button" class="v2-btn v2-touch-44" data-v2-mgr-action="sync">今すぐ同期</button><button type="button" class="v2-btn v2-touch-44" data-v2-mgr-action="promote-lkg">安定版 (LKG) に昇格</button><button type="button" class="v2-btn v2-touch-44" data-v2-mgr-action="rollback">ロールバック</button></div>"#
     );
 
-    html.push_str(r#"<ul class="v2-installed-list" role="list">"#);
-    for inst in &state.installations {
-        let ext = escape_html(&inst.extension_id);
-        let kind = escape_html(&inst.package_kind);
-        let status = if inst.quarantined {
-            "quarantined"
-        } else if inst.enabled {
-            "enabled"
-        } else {
-            "disabled"
-        };
-        let rel_attr = escape_html(inst.active_release_id.as_deref().unwrap_or(""));
-        let _ = write!(
-            html,
-            r#"<li class="v2-installed-item" data-v2-ext="{ext}" data-release-id="{rel_attr}" data-status="{status}"><span>{ext} ({kind})</span><button type="button" class="v2-btn v2-touch-44" data-v2-mgr-action="toggle" data-v2-ext="{ext}" data-release-id="{rel_attr}">Toggle</button><button type="button" class="v2-btn v2-touch-44" data-v2-mgr-action="quarantine" data-v2-ext="{ext}" data-release-id="{rel_attr}">Quarantine</button><button type="button" class="v2-btn v2-touch-44" data-v2-mgr-action="revoke" data-v2-ext="{ext}" data-release-id="{rel_attr}">Revoke</button></li>"#
-        );
+    if state.installations.is_empty() {
+        html.push_str(r#"<div class="v2-empty-state">インストール済みの UI 拡張機能はまだありません。上のカスタマイズスタジオ 2.0 から生成するか、パッケージを導入してください。</div>"#);
+    } else {
+        html.push_str(r#"<ul class="v2-installed-list" role="list">"#);
+        for inst in &state.installations {
+            let ext = escape_html(&inst.extension_id);
+            let kind = escape_html(&inst.package_kind);
+            let (status, status_ja) = if inst.quarantined {
+                ("quarantined", "隔離中")
+            } else if inst.enabled {
+                ("enabled", "有効")
+            } else {
+                ("disabled", "無効")
+            };
+            let rel_attr = escape_html(inst.active_release_id.as_deref().unwrap_or(""));
+            let _ = write!(
+                html,
+                r#"<li class="v2-installed-item" data-v2-ext="{ext}" data-release-id="{rel_attr}" data-status="{status}"><div class="v2-installed-meta"><strong>{ext}</strong><span class="v2-meta-pill">{kind} · {status_ja}</span></div><div class="v2-installed-actions"><button type="button" class="v2-btn v2-touch-44" data-v2-mgr-action="toggle" data-v2-ext="{ext}" data-release-id="{rel_attr}">有効/無効</button><button type="button" class="v2-btn v2-touch-44" data-v2-mgr-action="quarantine" data-v2-ext="{ext}" data-release-id="{rel_attr}">隔離</button><button type="button" class="v2-btn v2-touch-44" data-v2-mgr-action="revoke" data-v2-ext="{ext}" data-release-id="{rel_attr}">失効</button></div></li>"#
+            );
+        }
+        html.push_str("</ul>");
     }
-    html.push_str("</ul>");
 
-    html.push_str(r#"<div class="v2-marketplace" role="region" aria-label="Marketplace"><h4>Marketplace</h4><ul role="list">"#);
-    for pkg in &state.marketplace_packages {
-        let ext = escape_html(&pkg.extension_id);
-        let ver = escape_html(&pkg.version);
-        let vis = escape_html(&pkg.visibility);
-        let pub_name = escape_html(&pkg.publisher);
-        let _ = write!(
-            html,
-            r#"<li class="v2-marketplace-pkg" data-v2-ext="{ext}" data-visibility="{vis}"><span>{ext} v{ver} by {pub_name}</span><button type="button" class="v2-btn v2-touch-44" data-v2-mgr-action="install-pkg" data-pkg-id="{}">Install</button></li>"#,
-            HtmlEscaped(&pkg.id)
-        );
+    html.push_str(r#"<div class="v2-marketplace" role="region" aria-label="UI 拡張マーケットプレイス"><h4>UI 拡張パッケージ</h4>"#);
+    if state.marketplace_packages.is_empty() {
+        html.push_str(r#"<div class="v2-empty-state">利用可能な UI 拡張パッケージはまだありません。スキルや MCP プロバイダは上部の「マーケットプレイス」「MCP」タブから管理できます。</div>"#);
+    } else {
+        html.push_str(r#"<ul class="v2-marketplace-list" role="list">"#);
+        for pkg in &state.marketplace_packages {
+            let ext = escape_html(&pkg.extension_id);
+            let ver = escape_html(&pkg.version);
+            let vis = escape_html(&pkg.visibility);
+            let pub_name = escape_html(&pkg.publisher);
+            let _ = write!(
+                html,
+                r#"<li class="v2-marketplace-pkg" data-v2-ext="{ext}" data-visibility="{vis}"><span><strong>{ext}</strong> v{ver}（{pub_name}）</span><button type="button" class="v2-btn v2-btn-primary v2-touch-44" data-v2-mgr-action="install-pkg" data-pkg-id="{}">導入</button></li>"#,
+                HtmlEscaped(&pkg.id)
+            );
+        }
+        html.push_str("</ul>");
     }
-    html.push_str("</ul></div></section>");
+    html.push_str("</div></section>");
     html
 }
 
@@ -2160,24 +2170,22 @@ pub struct SafeModeBisectWebState {
 
 #[must_use]
 pub fn render_safe_mode_bisect_html(state: &SafeModeBisectWebState) -> String {
-    let reason = escape_html(
-        state
-            .reason
-            .as_deref()
-            .unwrap_or("Protected standard UI recovery active"),
-    );
+    let reason =
+        escape_html(state.reason.as_deref().unwrap_or(
+            "標準 UI 保護リカバリが待機中です（問題発生時にいつでも安全に復旧できます）",
+        ));
     let mut html = format!(
-        r#"<section class="v2-safe-mode" data-protected-shell="true" role="alert" aria-label="Safe Mode and Extension Bisect"><h3>Safe Mode &amp; Extension Bisect</h3><p data-failures="{}">{reason}</p><div class="v2-safe-actions"><button type="button" class="v2-btn v2-touch-44" data-v2-safe-action="restore-standard">Restore Standard UI</button><button type="button" class="v2-btn v2-touch-44" data-v2-safe-action="rollback-lkg">Rollback to LKG</button></div>"#,
+        r#"<section class="v2-safe-mode" data-protected-shell="true" role="alert" aria-label="セーフモードと拡張機能バイセクト"><div class="v2-card-head"><div><h3>セーフモード・拡張機能バイセクト</h3><p class="v2-card-desc" data-failures="{}">{reason}</p></div></div><div class="v2-safe-actions"><button type="button" class="v2-btn v2-touch-44" data-v2-safe-action="restore-standard">標準 UI に戻す</button><button type="button" class="v2-btn v2-touch-44" data-v2-safe-action="rollback-lkg">安定版 (LKG) にロールバック</button></div>"#,
         state.consecutive_failures
     );
 
     if state.bisect_active {
-        html.push_str(r#"<div class="v2-bisect-panel" role="region" aria-label="Extension Bisect"><h4>Extension Bisect Active</h4><ul role="list">"#);
+        html.push_str(r#"<div class="v2-bisect-panel" role="region" aria-label="拡張機能バイセクト"><h4>原因切り分け（バイセクト）実行中</h4><ul role="list">"#);
         for ext in &state.bisect_testing_extensions {
             let _ = write!(html, r#"<li>{}</li>"#, HtmlEscaped(ext));
         }
         html.push_str(
-            r#"</ul><div class="v2-bisect-controls"><button type="button" class="v2-btn v2-touch-44" data-v2-bisect-action="good">Mark Good</button><button type="button" class="v2-btn v2-touch-44" data-v2-bisect-action="bad">Mark Bad</button><button type="button" class="v2-btn v2-touch-44" data-v2-bisect-action="abort">Abort Bisect</button></div></div>"#,
+            r#"</ul><div class="v2-bisect-controls"><button type="button" class="v2-btn v2-touch-44" data-v2-bisect-action="good">正常とマーク</button><button type="button" class="v2-btn v2-touch-44" data-v2-bisect-action="bad">異常とマーク</button><button type="button" class="v2-btn v2-touch-44" data-v2-bisect-action="abort">バイセクト中止</button></div></div>"#,
         );
     }
 
@@ -2185,7 +2193,7 @@ pub fn render_safe_mode_bisect_html(state: &SafeModeBisectWebState) -> String {
         let safe = escape_html(culprit);
         let _ = write!(
             html,
-            r#"<div class="v2-bisect-culprit" data-culprit="{safe}">Culprit isolated: <strong>{safe}</strong></div>"#
+            r#"<div class="v2-bisect-culprit" data-culprit="{safe}">原因の拡張機能を特定: <strong>{safe}</strong></div>"#
         );
     }
 
@@ -3354,7 +3362,7 @@ impl WebCustomizationV2Runtime {
         let rev = self.manager.head.as_ref().map_or(0, |h| h.config_revision);
         let epoch = self.manager.head.as_ref().map_or(0, |h| h.revocation_epoch);
         self.studio.last_status = Some(format!(
-            "Synced server state (rev={rev}, epoch={epoch}, installations={})",
+            "サーバーと同期済み（リビジョン {rev}・エポック {epoch}・導入数 {}）",
             self.manager.installations.len()
         ));
         Ok(())
@@ -3479,8 +3487,16 @@ impl WebCustomizationV2Runtime {
     /// and Safe Mode / Extension Bisect UI) under strict CSP.
     #[must_use]
     pub fn render_full_panel_html(&self) -> String {
+        let recovery_open = if self.safe_mode.safe_mode_active
+            || self.safe_mode.bisect_active
+            || self.safe_mode.bisect_culprit.is_some()
+        {
+            " open"
+        } else {
+            ""
+        };
         format!(
-            r#"<div id="v8-customization-v2-panel" class="v2-control-panel">{}{}{}</div>"#,
+            r#"<div id="v8-customization-v2-panel" class="v2-control-panel">{}{}<details class="v2-recovery-details"{recovery_open}><summary class="v2-recovery-summary">高度な復旧・セーフモード</summary>{}</details></div>"#,
             render_studio_v2_html(&self.studio),
             render_extension_manager_html(&self.manager),
             render_safe_mode_bisect_html(&self.safe_mode),

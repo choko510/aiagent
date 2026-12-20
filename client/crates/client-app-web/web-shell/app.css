@@ -4095,3 +4095,344 @@ a:focus-visible {
   justify-content: space-between;
   gap: 8px;
 }
+
+/* Upgraded Customization Studio & V2 Card Polish */
+.v2-control-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.v2-control-panel .v2-studio,
+.v2-control-panel .v2-ext-manager,
+.v2-control-panel .v2-safe-mode {
+  margin-top: 0;
+  padding: 20px;
+  border-radius: 14px;
+  gap: 14px;
+}
+
+.v2-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.v2-card-desc {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.v2-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.v2-empty-state {
+  padding: 18px 16px;
+  border-radius: 10px;
+  border: 1px dashed var(--line);
+  background: color-mix(in srgb, var(--raised) 50%, transparent);
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+  line-height: 1.5;
+}
+
+.v2-installed-list,
+.v2-marketplace-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.v2-installed-item,
+.v2-marketplace-pkg {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+}
+
+.v2-installed-meta,
+.v2-installed-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.v2-marketplace {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.v2-marketplace h4 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.v2-studio-status {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.v8-theme-card.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+/* Studio Topbar, 3-col KPI grid & Rail label fit */
+.v8-studio-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.v8-studio-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.v8-studio-title-group .v8-ws-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.v8-studio-ws-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.v8-studio-topbar .v8-tab-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--side);
+  border: 1px solid var(--line);
+}
+
+.v8-studio-topbar .v8-tab-btn {
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.v8-studio-topbar .v8-tab-btn[aria-selected="true"] {
+  background: var(--selected);
+  color: var(--fg);
+}
+
+.v8-studio-kv-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (max-width: 720px) {
+  .v8-studio-kv-3 {
+    grid-template-columns: 1fr;
+  }
+}
+
+#btn-nav-studio .v8-rail-label {
+  font-size: 9px;
+  letter-spacing: -0.04em;
+}
+
+/* Collapsible Recovery Bar & Theme Tip */
+.v2-recovery-details {
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--side);
+  overflow: hidden;
+}
+
+.v2-recovery-summary {
+  padding: 12px 16px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.v2-recovery-summary::-webkit-details-marker {
+  display: none;
+}
+
+.v2-recovery-summary::after {
+  content: "開く";
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+}
+
+.v2-recovery-details[open] > .v2-recovery-summary::after {
+  content: "閉じる";
+}
+
+.v2-recovery-details > .v2-safe-mode {
+  margin-top: 0;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+
+.v2-theme-tip {
+  margin-top: 12px;
+}
+
+/* MCP Provider Cards & Discovery Tool Chips */
+#v8-mcp-discovery-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: color-mix(in srgb, var(--accent) 6%, var(--raised));
+}
+
+.v8-mcp-subhead {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--fg);
+}
+
+.v8-mcp-discovery-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.v8-mcp-tool-chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.v8-mcp-tool-chip code {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: var(--side);
+  border: 1px solid var(--line);
+  color: var(--fg);
+}
+
+.v8-mcp-provider-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  list-style: none;
+}
+
+.v8-mcp-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.v8-mcp-title-group,
+.v8-mcp-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.v8-mcp-title-group strong {
+  font-size: 14.5px;
+  color: var(--fg);
+}
+
+.v8-mcp-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.v8-mcp-endpoint {
+  font-size: 12px;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.v8-mcp-digest code {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.v8-mcp-card-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+}

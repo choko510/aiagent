@@ -216,8 +216,8 @@ fn studio_v2_extension_manager_and_safe_mode_bisect_html_pass_strict_csp() {
     };
     let studio_html = render_studio_v2_html(&studio_state);
     assert!(policy.audit_strict_csp_html(&studio_html).is_ok());
-    assert!(studio_html.contains("CAS Patch"));
-    assert!(studio_html.contains("Approve Digest"));
+    assert!(studio_html.contains("差分パッチ適用 (CAS)"));
+    assert!(studio_html.contains("ダイジェスト承認"));
     assert!(studio_html.contains(&"b".repeat(64)));
 
     // 2. Extension Manager / Marketplace / Sync / Rollback HTML
@@ -262,9 +262,9 @@ fn studio_v2_extension_manager_and_safe_mode_bisect_html_pass_strict_csp() {
     };
     let mgr_html = render_extension_manager_html(&mgr_state);
     assert!(policy.audit_strict_csp_html(&mgr_html).is_ok());
-    assert!(mgr_html.contains("Revision 4"));
-    assert!(mgr_html.contains("Promote LKG"));
-    assert!(mgr_html.contains("Rollback"));
+    assert!(mgr_html.contains("リビジョン 4"));
+    assert!(mgr_html.contains("安定版 (LKG) に昇格"));
+    assert!(mgr_html.contains("ロールバック"));
     assert!(mgr_html.contains("ext.cost-tracker"));
 
     // 3. Safe Mode & Extension Bisect HTML
@@ -279,9 +279,9 @@ fn studio_v2_extension_manager_and_safe_mode_bisect_html_pass_strict_csp() {
     let safe_html = render_safe_mode_bisect_html(&safe_state);
     assert!(policy.audit_strict_csp_html(&safe_html).is_ok());
     assert!(safe_html.contains(r#"data-protected-shell="true""#));
-    assert!(safe_html.contains("Restore Standard UI"));
-    assert!(safe_html.contains("Extension Bisect Active"));
-    assert!(safe_html.contains("Culprit isolated: <strong>ext.beta</strong>"));
+    assert!(safe_html.contains("標準 UI に戻す"));
+    assert!(safe_html.contains("原因切り分け（バイセクト）実行中"));
+    assert!(safe_html.contains("原因の拡張機能を特定: <strong>ext.beta</strong>"));
 }
 
 #[test]
@@ -328,7 +328,7 @@ fn live_web_app_controller_mounts_v2_slots_panel_and_dispatches_actions() {
 
     let studio_html = ctrl.render_studio_body_html();
     assert!(studio_html.contains(r#"id="v8-customization-v2-panel""#));
-    assert!(studio_html.contains("Customization Studio 2.0"));
+    assert!(studio_html.contains("カスタマイズスタジオ 2.0"));
 
     // Dispatch Studio generate -> CAS patch -> approve
     let gen_res = ctrl
@@ -709,7 +709,7 @@ fn r10_02_server_reconciliation_pending_and_fail_closed() {
     rt.begin_pending("Generating Studio 2.0 draft");
     let pending_html = render_studio_v2_html(&rt.studio);
     assert!(pending_html.contains(r#"data-pending="true""#));
-    assert!(pending_html.contains("Pending: Generating Studio 2.0 draft"));
+    assert!(pending_html.contains("処理中: Generating Studio 2.0 draft"));
 
     // Fail-closed: error clears pending without fabricating a release
     rt.fail_pending("HTTP 500 backend unavailable");

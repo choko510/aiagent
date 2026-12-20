@@ -425,7 +425,7 @@ pub fn render_skeleton_html(
                 <div id=\"v8-space-list\" class=\"v8-space-list\" role=\"group\" aria-label=\"スペース一覧\"></div>\
                 <button id=\"btn-create-space\" type=\"button\" class=\"v8-rail-btn v8-rail-add\" aria-label=\"新しいスペースを作成\" title=\"スペースを作成\">{ico_plus}</button>\
                 <div class=\"v8-rail-spacer\"></div>\
-                <button id=\"btn-nav-studio\" type=\"button\" class=\"v8-rail-btn v8-rail-util\" data-section=\"studio\" aria-label=\"カスタマイズスタジオ\" title=\"カスタマイズスタジオ\" aria-current=\"false\">{ico_studio}<span class=\"v8-rail-label\">スタジオ</span></button>\
+                <button id=\"btn-nav-studio\" type=\"button\" class=\"v8-rail-btn v8-rail-util\" data-section=\"studio\" aria-label=\"カスタマイズ\" title=\"カスタマイズ\" aria-current=\"false\">{ico_studio}<span class=\"v8-rail-label\">カスタマイズ</span></button>\
                 <button id=\"btn-nav-workspace\" type=\"button\" class=\"v8-rail-btn v8-rail-util\" data-section=\"workspace\" aria-label=\"ワークスペースと設定\" title=\"ワークスペース・設定\" aria-current=\"false\">{ico_settings}<span class=\"v8-rail-label\">設定</span></button>\
                 <div id=\"v8-slot-navigation-items\" class=\"v2-slot-anchor\" data-product-anchor=\"navigation.items\"></div>\
               </nav>\
