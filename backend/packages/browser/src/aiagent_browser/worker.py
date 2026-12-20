@@ -1803,10 +1803,11 @@ class PlaywrightBrowserWorker:
             obj = self._pages.get(session_id)
             if obj is None or obj.page.is_closed():
                 raise BrowserError("BROWSER_CRASHED")
-            state = dict(await obj.context.storage_state())
+            state: dict[str, Any] = dict(await obj.context.storage_state())
             if obj.fallback_cookies:
                 now_ts = datetime.now(UTC).timestamp()
-                existing = list(state.get("cookies") or [])
+                raw_existing = state.get("cookies")
+                existing: list[dict[str, Any]] = list(raw_existing) if isinstance(raw_existing, list) else []
                 seen = {
                     (str(c.get("domain") or "").lower(), str(c.get("path") or "/"), str(c.get("name") or ""))
                     for c in existing
@@ -1830,8 +1831,8 @@ class PlaywrightBrowserWorker:
                 raise BrowserError("BROWSER_CRASHED")
             target_host = (urlsplit(url).hostname or "").lower()
             cookies = await obj.context.cookies([url])
-            matched = [
-                c
+            matched: list[dict[str, Any]] = [
+                dict(c)
                 for c in cookies
                 if c.get("name")
                 and (
