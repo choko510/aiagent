@@ -30,6 +30,7 @@ pub const ROUTE_UI_NOTES: &str = "/v1/ui/notes";
 pub const ROUTE_UI_ACTIVITY: &str = "/v1/ui/activity";
 pub const ROUTE_WATCHES: &str = "/v1/watches";
 pub const ROUTE_MULTIMODAL_UPLOADS: &str = "/v1/multimodal/uploads";
+pub const ROUTE_ASR_UPLOADS: &str = "/v1/asr/uploads";
 pub const ROUTE_ARTIFACTS_GENERATED: &str = "/v1/artifacts/generated";
 pub const ROUTE_UI_STUDIO_STATE: &str = "/v1/ui/studio/state";
 pub const ROUTE_UI_STUDIO_GENERATE: &str = "/v1/ui/studio/generate";
@@ -128,6 +129,16 @@ pub fn route_multimodal_upload_chunk(upload_id: &str, chunk_index: usize) -> Str
 #[must_use]
 pub fn route_multimodal_upload_complete(upload_id: &str) -> String {
     format!("{ROUTE_MULTIMODAL_UPLOADS}/{upload_id}/complete")
+}
+
+#[must_use]
+pub fn route_asr_upload_chunk(upload_id: &str, chunk_index: usize) -> String {
+    format!("{ROUTE_ASR_UPLOADS}/{upload_id}/chunks/{chunk_index}")
+}
+
+#[must_use]
+pub fn route_asr_upload_complete(upload_id: &str) -> String {
+    format!("{ROUTE_ASR_UPLOADS}/{upload_id}/complete")
 }
 
 #[must_use]

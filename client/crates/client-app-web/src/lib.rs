@@ -3425,7 +3425,6 @@ mod wasm_entry {
     use super::*;
     use crate::browser_adapter::{PickedFileCandidate, validate_picked_files};
     use crate::browser_executor::wasm_net;
-    use js_sys::Uint8Array;
     use std::cell::RefCell;
     use wasm_bindgen::JsCast;
     use wasm_bindgen::prelude::*;
@@ -9344,71 +9343,18 @@ mod wasm_entry {
             let idem = String::new();
             let expected_channel_id = captured_channel_id.clone();
             let file_cloned = file.clone();
-            spawn_local(async move {
-                match JsFuture::from(file_cloned.array_buffer()).await {
-                    Ok(buf_val) => {
-                        let fence_ok = CONTROLLER.with(|c| {
-                            let ctrl = c.borrow();
-                            ctrl.state.session.scope.session_epoch == captured_epoch
-                                && ctrl.state.chat.channel_id == expected_channel_id
-                                && ctrl
-                                    .state
-                                    .chat
-                                    .attachments
-                                    .iter()
-                                    .any(|a| a.local_id == pending_local_id)
-                        });
-                        if !fence_ok {
-                            if let Some(ref url) = preview_object_url {
-                                wasm_net::revoke_object_urls(std::slice::from_ref(url));
-                            }
-                            return;
-                        }
-                        let bytes = Uint8Array::new(&buf_val).to_vec();
-                        wasm_net::spawn_upload_attachment(
-                            pending_local_id,
-                            expected_channel_id,
-                            fname,
-                            mtype,
-                            bytes,
-                            preview_object_url,
-                            idem,
-                            with_controller,
-                            patch_dom,
-                        );
-                    }
-                    Err(_) => {
-                        let mut updated = false;
-                        CONTROLLER.with(|c| {
-                            let mut ctrl = c.borrow_mut();
-                            if ctrl.state.session.scope.session_epoch != captured_epoch
-                                || ctrl.state.chat.channel_id != expected_channel_id
-                            {
-                                return;
-                            }
-                            if let Some(d) = ctrl
-                                .state
-                                .chat
-                                .attachments
-                                .iter_mut()
-                                .find(|a| a.local_id == pending_local_id)
-                            {
-                                d.status = client_core::AttachmentUploadStatus::Failed {
-                                    reason: "ファイルの読み込みに失敗しました".to_owned(),
-                                };
-                                ctrl.last_notice =
-                                    Some(format!("添付「{fname}」の読み込みに失敗しました。"));
-                                updated = true;
-                            }
-                        });
-                        if updated {
-                            patch_dom();
-                        } else if let Some(ref url) = preview_object_url {
-                            wasm_net::revoke_object_urls(std::slice::from_ref(url));
-                        }
-                    }
-                }
-            });
+            wasm_net::spawn_upload_attachment_file(
+                captured_epoch,
+                pending_local_id,
+                expected_channel_id,
+                fname,
+                mtype,
+                file_cloned,
+                preview_object_url,
+                idem,
+                with_controller,
+                patch_dom,
+            );
         }
     }
 
