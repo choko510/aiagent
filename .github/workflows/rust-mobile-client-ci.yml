@@ -362,6 +362,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
       - name: Build Rust/WASM dist & backend container images
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p /tmp/docker-selfhost-wasm
           docker buildx build \
@@ -387,6 +389,7 @@ jobs:
           docker buildx build \
             -f deploy/docker/Dockerfile \
             --target runtime-base \
+            --secret id=github_token,env=GITHUB_TOKEN \
             --build-arg PACKAGES="aiagent-api aiagent-core aiagent-browser aiagent-gateways aiagent-mcp-adapter aiagent-memory" \
             --cache-from type=gha,scope=rust-selfhost-api,timeout=2m \
             --cache-to type=gha,scope=rust-selfhost-api,mode=max,timeout=2m,ignore-error=true \

@@ -7,7 +7,7 @@ Python バックエンド（FastAPI / DeepAgents + LangGraph / PostgreSQL + pgve
 
 - **汎用 Agent Runtime**: DeepAgents + LangGraph によるマルチステップ実行、チェックポイント復旧、コンテキスト圧縮、サブエージェント委譲、ツール承認フロー・副作用台帳
 - **AI 接続管理 & ローカル AI 対応**: LiteLLM 遅延統合によるマルチプロバイダ対応（Anthropic / OpenAI / Gemini / OpenAI 互換 / ローカル AI）、モデルカタログ自動同期、ローカル AI の SSRF ガードと許可リスト（Allowlist）管理、スキーマ駆動の接続設定 UI、Windows Codex CLI の安全な取り込み・隔離実行
-- **Web 調査・ブラウザ自動化**: HTTP fetch、SearXNG 連携検索、Playwright ブラウザ操作、ライブ閲覧（明示トグル・マスキング付き）と Human Takeover
+- **Web 調査・ブラウザ自動化**: HTTP fetch、SearXNG 連携検索、Playwright / Camoufox ブラウザ操作、ライブ閲覧（明示トグル・マスキング付き）と Human Takeover
 - **記憶・スキル・自動化**: PostgreSQL + pgvector ベースの長期記憶と削除トゥームストーン、イミュータブルなスキル管理（日本語文章支援 [`nihongo` v3.1.1](backend/packages/domain/src/aiagent_domain/skills/nihongo/SKILL.md) 同梱）、定期監視（Watch）・スケジュール管理・通知 Outbox
 - **外部連携・マルチモーダル・開発支援**: MCP アダプタ、X / Amazon / Keepa / ホテル / Telegram 等のコネクタ、文書・スライド・音声（Kanaria ASR）処理、自律コード開発・テスト支援
 - **Rust/WASM + Tauri v2 統合 UI & Windows ローカルデバイス連携**: Web・Windows・macOS・Android・iOS で共通の Rust/WASM UI（初期管理者セットアップ・パスワードログイン・テーマ切替対応）を提供し、Windows では専用 Local Device Agent を自動連携

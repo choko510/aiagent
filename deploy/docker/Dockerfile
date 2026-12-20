@@ -1,12 +1,12 @@
 # aiagent-md Docker-first backend images (D3-F, D4-D, R1-01, R1-09, CAMP-G R1).
 # Multi-stage, reproducible, multi-arch (linux/amd64, linux/arm64) build.
 # Each service image carries ONLY its required package set:
-#   - api, runtime, sentinel, migrate do NOT depend on playwright (/opt/venv/bin/playwright absent)
-#     and therefore install neither libatomic1 nor Chromium (~450 MiB saved per control image).
-#   - gateways and all depend on aiagent-browser -> playwright:
+#   - runtime, sentinel, migrate do NOT depend on playwright/camoufox (/opt/venv/bin/camoucat absent)
+#     and therefore install neither libatomic1 nor Camoufox.
+#   - api, gateways, and all include aiagent-browser -> playwright + camoufox:
 #       * libatomic1 (~9 KB) is ALWAYS installed when Playwright's Node driver is present.
-#       * Chromium is installed when INSTALL_BROWSER=auto (default) or INSTALL_BROWSER=1.
-#       * Passing INSTALL_BROWSER=0 skips the Chromium binary while preserving Playwright driver deps.
+#       * Camoufox is installed under /opt/camoufox when INSTALL_BROWSER=auto (default) or INSTALL_BROWSER=1.
+#       * api passes INSTALL_BROWSER=0 to skip Firefox deps and /opt/camoufox while keeping driver deps.
 #   - api, gateways, and all include aiagent-multimodal / aiagent-artifact-generation and install:
 #       * tesseract-ocr + tesseract-ocr-eng + tesseract-ocr-jpn (OCR runtime)
 #       * poppler-utils (pdftoppm / PDF rasterization utilities)
@@ -55,13 +55,23 @@ ENV PATH=/opt/venv/bin:$PATH \
     AIAGENT_DEPLOYMENT_MODE=docker \
     AIAGENT_MIGRATIONS_DIR=/opt/aiagent/migrations \
     AIAGENT_MEMORY_EMBEDDING_CACHE_DIR=/var/lib/aiagent/embedding-models \
-    PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers \
+    CAMOUCAT_INSTALL_ROOT=/opt/camoufox \
     HOME=/tmp
-RUN if [ -x /opt/venv/bin/playwright ]; then \
+RUN --mount=type=secret,id=github_token,required=false \
+    if [ -x /opt/venv/bin/camoucat ]; then \
       apt-get update && apt-get install -y --no-install-recommends libatomic1 && \
       if [ "${INSTALL_BROWSER}" = "auto" ] || [ "${INSTALL_BROWSER}" = "1" ]; then \
-        /opt/venv/bin/playwright install --with-deps chromium && \
-        chmod -R a+rX /opt/pw-browsers; \
+        /opt/venv/bin/playwright install-deps firefox && \
+        mkdir -p /opt/camoufox && \
+        if [ -f /run/secrets/github_token ]; then export GITHUB_TOKEN="$(cat /run/secrets/github_token)"; fi && \
+        fetched=0 && \
+        for attempt in 1 2 3; do \
+          if XDG_CACHE_HOME=/opt/camoufox /opt/venv/bin/camoucat fetch; then fetched=1; break; fi; \
+          echo "camoucat fetch retry ${attempt}/3..." >&2; \
+          sleep $((attempt * 5)); \
+        done && \
+        [ "${fetched}" = "1" ] && \
+        chmod -R a+rX /opt/camoufox; \
       fi && \
       rm -rf /var/lib/apt/lists/* /tmp/*; \
     fi

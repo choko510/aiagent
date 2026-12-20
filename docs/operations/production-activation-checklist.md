@@ -25,7 +25,7 @@
 - **厳格な Fail-Closed モード**: すべての機能ゲートを既定 OFF に戻す場合は `AIAGENT_UNLOCK_ALL=0` を設定します。
 - **任意オプトイン機能**:
   - `AIAGENT_DEVICE_ENABLED` / `AIAGENT_DEVICE_REAL_DRIVERS_ENABLED`: Windows Device Gateway および実ドライバ利用時のみ有効化
-  - `AIAGENT_JEV_ADAPTER_ENABLED`, `AIAGENT_LIGHTPANDA_ENABLED`, `AIAGENT_SCRAPLING_ENABLED`: 必要な場合のみ明示的に有効化
+  - `AIAGENT_JEV_ADAPTER_ENABLED`, `AIAGENT_SCRAPLING_ENABLED`: 必要な場合のみ明示的に有効化
 
 ## 3. Database Migrations, Backup & Restore
 

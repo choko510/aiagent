@@ -507,8 +507,12 @@ async def test_playwright_worker_or_local_http_server_integration() -> None:
         try:
             await worker.start(sid)
         except BrowserError as exc:
-            if exc.code == "BROWSER_START_BLOCKED" and os.environ.get("AIAGENT_REQUIRE_CHROMIUM") != "1":
-                pytest.skip("NOT_RUN: Playwright Chromium binary/sandbox prerequisites unavailable in environment")
+            if (
+                exc.code == "BROWSER_START_BLOCKED"
+                and os.environ.get("AIAGENT_REQUIRE_BROWSER") != "1"
+                and os.environ.get("AIAGENT_REQUIRE_CHROMIUM") != "1"
+            ):
+                pytest.skip("NOT_RUN: Camoufox binary/prerequisites unavailable in environment")
             raise
         safe_url = f"http://127.0.0.1:{port}/catalog"
         await worker.render(
