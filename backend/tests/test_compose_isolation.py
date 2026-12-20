@@ -63,7 +63,7 @@ def probe(service: str, host: str, port: int) -> str:
     return r.stdout.strip()
 
 
-@pytest.mark.parametrize("service", ["runtime", "model-gateway", "tool-gateway", "api", "relay", "cell", "receiver"])
+@pytest.mark.parametrize("service", ["app", "cell", "receiver"])
 def test_no_direct_internet_route(service: str) -> None:
     out = probe(service, "1.1.1.1", 443)
     assert out.startswith("BLOCKED") and out.endswith("NODNS"), (service, out)
@@ -73,13 +73,13 @@ def test_sentinel_is_the_only_egress() -> None:
     assert probe("sentinel", "1.1.1.1", 443).startswith("OPEN")
 
 
-@pytest.mark.parametrize("service", ["runtime", "model-gateway", "tool-gateway"])
+@pytest.mark.parametrize("service", ["app"])
 def test_fake_world_unreachable_except_via_sentinel(service: str) -> None:
     assert probe(service, "10.250.250.10", 8099).startswith("BLOCKED")
     assert probe("sentinel", "10.250.250.10", 8099).startswith("OPEN")
 
 
-@pytest.mark.parametrize("service", ["runtime", "model-gateway", "tool-gateway", "sentinel", "api", "relay"])
+@pytest.mark.parametrize("service", ["app", "sentinel"])
 def test_hardening(service: str) -> None:
     r = dc(
         "exec",
@@ -95,7 +95,7 @@ def test_hardening(service: str) -> None:
 
 
 def test_e2e_over_compose_network() -> None:
-    r = dc("run", "--rm", "--no-deps", "--entrypoint", "python", "migrate", "-m", "aiagent_core.admin", "tenant")
+    r = dc("run", "--rm", "--no-deps", "--entrypoint", "python", "app", "-m", "aiagent_core.admin", "tenant")
     assert r.returncode == 0, r.stderr
     token = next(x.split("=", 1)[1].split()[0] for x in r.stdout.splitlines() if x.startswith("token="))
     h = {"Authorization": f"Bearer {token}"}
@@ -144,7 +144,7 @@ def test_e2e_over_compose_network() -> None:
 
 def test_browser_takeover_revisit_over_compose_network() -> None:
     """Real unmodified Compose stack E2E: Browser navigate -> Human Takeover via Sentinel -> AES-GCM storageState -> Agent revisit."""
-    r = dc("run", "--rm", "--no-deps", "--entrypoint", "python", "migrate", "-m", "aiagent_core.admin", "tenant")
+    r = dc("run", "--rm", "--no-deps", "--entrypoint", "python", "app", "-m", "aiagent_core.admin", "tenant")
     assert r.returncode == 0, r.stderr
     token = next(x.split("=", 1)[1].split()[0] for x in r.stdout.splitlines() if x.startswith("token="))
     h = {"Authorization": f"Bearer {token}"}
@@ -227,7 +227,7 @@ def test_phase7_production_compose_rpc_and_secret_separation() -> None:
     r_api = dc(
         "exec",
         "-T",
-        "api",
+        "app",
         "python",
         "-c",
         (

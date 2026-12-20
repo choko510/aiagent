@@ -645,12 +645,11 @@ def test_r10_05_compose_device_gateway_default_off_and_opt_in_wiring() -> None:
     assert "AIAGENT_DEVICE_TLS_CERT_FILE" in env
     assert "AIAGENT_DEVICE_TLS_KEY_FILE" in env
     assert "device_control_signing_key" not in svc["secrets"]
-    tg_svc = doc["services"]["tool-gateway"]
-    assert "AIAGENT_DEVICE_CONTROL_SIGNING_KEY_FILE" in tg_svc["environment"]
-    assert "device_control_signing_key" in tg_svc["secrets"]
-    api_svc = doc["services"]["api"]
-    assert "AIAGENT_DEVICE_CONTROL_SIGNING_KEY_FILE" not in api_svc["environment"]
-    assert "device_control_signing_key" not in api_svc["secrets"]
+    app_svc = doc["services"]["app"]
+    assert "AIAGENT_DEVICE_CONTROL_SIGNING_KEY_FILE" in app_svc["environment"]
+    assert "device_control_signing_key" in app_svc["secrets"]
+    assert "AIAGENT_API_DEVICE_GATEWAY_RPC_KEY_FILE" in app_svc["environment"]
+    assert "AIAGENT_TOOL_DEVICE_GATEWAY_RPC_KEY_FILE" in app_svc["environment"]
     assert "device_control_signing_key" in doc["secrets"]
 
 

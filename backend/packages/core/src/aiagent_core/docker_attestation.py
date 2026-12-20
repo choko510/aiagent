@@ -159,12 +159,8 @@ REQUIRED_DOCKER_ATTESTATION: tuple[str, ...] = (
 )
 
 CONTROL_SERVICES: tuple[str, ...] = (
-    "api",
-    "runtime",
-    "model-gateway",
-    "tool-gateway",
+    "app",
     "sentinel",
-    "relay",
 )
 
 UNTRUSTED_SERVICES: tuple[str, ...] = ("cell",)
@@ -735,11 +731,11 @@ def probe_secret_non_exposure(containers: list[ContainerInspection]) -> dict[str
     if edge_c is not None and edge_c.secrets:
         violations.append(f"edge:unexpected_secrets={','.join(sorted(edge_c.secrets))}")
 
-    api_c = by_svc.get("api")
-    if api_c is not None:
-        api_forbidden = sorted({"sandbox_rpc_key", "sandbox_grant_key", "anthropic_api_key"} & set(api_c.secrets))
-        if api_forbidden:
-            violations.append(f"api:forbidden_secrets={','.join(api_forbidden)}")
+    app_c = by_svc.get("app")
+    if app_c is not None:
+        app_forbidden = sorted({"sentinel_permit_key", "pg_superuser_password"} & set(app_c.secrets))
+        if app_forbidden:
+            violations.append(f"app:forbidden_secrets={','.join(app_forbidden)}")
 
     # R3-02: NO container (control, untrusted, or edge) may ever mount the operator signing key.
     for c in containers:
@@ -1526,14 +1522,12 @@ def probe_rpc_authentication(
     """
     by_svc = {c.service: c for c in containers}
     secrets_ok = (
-        "api" in by_svc
-        and "model-gateway" in by_svc
-        and "tool-gateway" in by_svc
+        "app" in by_svc
         and "cell" in by_svc
         and "sandbox_rpc_key" in by_svc["cell"].secrets
         and "sandbox_grant_key" in by_svc["cell"].secrets
-        and "model_gateway_rpc_keys" in by_svc["model-gateway"].secrets
-        and "tool_gateway_rpc_keys" in by_svc["tool-gateway"].secrets
+        and "model_gateway_rpc_keys" in by_svc["app"].secrets
+        and "tool_gateway_rpc_keys" in by_svc["app"].secrets
     )
     if not run_live_rpc_probe:
         return {

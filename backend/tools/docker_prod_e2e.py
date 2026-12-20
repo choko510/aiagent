@@ -98,7 +98,7 @@ STEP_20_REQUIRED_EVIDENCE_KEYS: tuple[str, ...] = (
 
 PROVIDER_MODE = "local_test_fixture_via_sentinel"
 LIVE_EXTERNAL_PROVIDER_VERIFIED = False
-REQUIRED_IMAGES: tuple[str, ...] = ("api", "runtime", "gateways", "sentinel", "migrate", "cell")
+REQUIRED_IMAGES: tuple[str, ...] = ("all", "sentinel", "cell")
 _MIGRATION_PREFIX_RE = re.compile(r"^(\d+)_.*\.up\.sql$")
 
 
@@ -128,16 +128,11 @@ EXPECTED_LOGIN_ROLES: tuple[str, ...] = (
     "aiagent_login_relay",
     "aiagent_login_sentinel",
 )
-CONTROL_SERVICES: tuple[str, ...] = ("api", "runtime", "model-gateway", "tool-gateway", "sentinel", "relay")
+CONTROL_SERVICES: tuple[str, ...] = ("app", "sentinel")
 ALL_RUNTIME_SERVICES: tuple[str, ...] = (
     "e2e-world",
     "sentinel",
-    "model-gateway",
-    "tool-gateway",
-    "runtime",
-    "relay",
-    "api",
-    "edge",
+    "app",
     "cell",
 )
 
@@ -239,11 +234,11 @@ def validate_overlay_production_invariants(overlay_path: Path) -> dict[str, Any]
     if set(attached_to_e2e) != {"sentinel", "e2e-world"}:
         raise ValueError(f"e2e-egress must be attached ONLY to sentinel and e2e-world, got {sorted(attached_to_e2e)}")
 
-    # 3. `model-gateway` must target HTTPS endpoint on `e2e-world`.
-    mg_env = (services.get("model-gateway") or {}).get("environment") or {}
+    # 3. `app` must target HTTPS endpoint on `e2e-world`.
+    mg_env = (services.get("app") or {}).get("environment") or {}
     anth_url = str(mg_env.get("AIAGENT_ANTHROPIC_URL", "")) if isinstance(mg_env, dict) else ""
     if not anth_url.startswith("https://e2e-world:"):
-        raise ValueError(f"model-gateway AIAGENT_ANTHROPIC_URL must use https://e2e-world:..., got {anth_url!r}")
+        raise ValueError(f"app AIAGENT_ANTHROPIC_URL must use https://e2e-world:..., got {anth_url!r}")
 
     # 4. `cell` must not be modified/weakened in the overlay.
     if "cell" in services:
@@ -1140,7 +1135,7 @@ class ProdComposeE2EHarness:
             "  return out\n"
             "print(json.dumps(asyncio.run(main())))\n"
         )
-        r_api = self._dc("exec", "-T", "api", "python", "-c", api_script, timeout_s=60)
+        r_api = self._dc("exec", "-T", "app", "python", "-c", api_script, timeout_s=60)
         if r_api.returncode != 0:
             raise RuntimeError(f"api RPC probe failed: {r_api.stderr.strip()}")
         api_res = json.loads(r_api.stdout.strip().splitlines()[-1])
@@ -1176,7 +1171,7 @@ class ProdComposeE2EHarness:
             "  return out\n"
             "print(json.dumps(asyncio.run(main())))\n"
         )
-        r_tg = self._dc("exec", "-T", "tool-gateway", "python", "-c", tg_script, timeout_s=60)
+        r_tg = self._dc("exec", "-T", "app", "python", "-c", tg_script, timeout_s=60)
         if r_tg.returncode != 0:
             raise RuntimeError(f"tool-gateway->cell RPC probe failed: {r_tg.stderr.strip()}")
         tg_res = json.loads(r_tg.stdout.strip().splitlines()[-1])
@@ -1195,28 +1190,23 @@ class ProdComposeE2EHarness:
             "print(json.dumps(sorted(x.name for x in p.iterdir()) if p.is_dir() else []))\n"
         )
         found: dict[str, list[str]] = {}
-        for svc in ("api", "cell", "edge"):
+        for svc in ("app", "cell"):
             proc = self._dc("exec", "-T", svc, "python", "-c", list_script, timeout_s=30)
             if proc.returncode != 0:
                 raise RuntimeError(f"secret listing failed on {svc}: {proc.stderr.strip()}")
             found[svc] = json.loads(proc.stdout.strip().splitlines()[-1])
 
-        api_forbidden = {
-            "sandbox_rpc_key",
-            "sandbox_grant_key",
-            "preview_capability_key",
-            "anthropic_api_key",
-            "github_binding_tokens",
+        app_forbidden = {
+            "sentinel_permit_key",
+            "pg_superuser_password",
+            "attestation_signing_key",
         }
-        if set(found["api"]) & api_forbidden:
-            raise RuntimeError(f"api holds forbidden secrets: {sorted(set(found['api']) & api_forbidden)}")
+        if set(found["app"]) & app_forbidden:
+            raise RuntimeError(f"app holds forbidden secrets: {sorted(set(found['app']) & app_forbidden)}")
 
         cell_allowed = {"sandbox_rpc_key", "sandbox_grant_key", "preview_capability_key"}
         if set(found["cell"]) != cell_allowed:
             raise RuntimeError(f"cell secrets mismatch: got {found['cell']}, expected {sorted(cell_allowed)}")
-
-        if found["edge"]:
-            raise RuntimeError(f"edge must have ZERO secrets, got {found['edge']}")
 
         # Verify cell has no DB/gateway/core packages installed.
         pkg_proc = self._dc(
@@ -1269,7 +1259,7 @@ class ProdComposeE2EHarness:
             "  return await cli.call('exec.run', {'grant': signed, 'argv': list(argv), 'cwdRelative': '.'})\n"
             "print(json.dumps(asyncio.run(run())))\n"
         )
-        proc = self._dc("exec", "-T", "tool-gateway", "python", "-c", exec_script, timeout_s=60)
+        proc = self._dc("exec", "-T", "app", "python", "-c", exec_script, timeout_s=60)
         if proc.returncode != 0:
             raise RuntimeError(f"sandbox exec.run RPC failed: {proc.stderr.strip()}")
         res = json.loads(proc.stdout.strip().splitlines()[-1])
@@ -1417,7 +1407,7 @@ class ProdComposeE2EHarness:
             "  r_deny = c.get('http://blocked.example.com:80/')\n"
             "print(json.dumps({'allowStatus': r_allow.status_code, 'denyStatus': r_deny.status_code, 'denyHeader': r_deny.headers.get('x-aiagent-egress', '')}))\n"
         )
-        p_res = self._dc("exec", "-T", "model-gateway", "python", "-c", proxy_script, timeout_s=30)
+        p_res = self._dc("exec", "-T", "app", "python", "-c", proxy_script, timeout_s=30)
         if p_res.returncode != 0:
             raise RuntimeError(f"Sentinel allow/deny probe failed: {p_res.stderr.strip()}")
         proxy_out = json.loads(p_res.stdout.strip().splitlines()[-1])
@@ -1442,7 +1432,7 @@ class ProdComposeE2EHarness:
             "print(json.dumps({'inetBlocked': blocked('1.1.1.1', 443), 'e2eDirectBlocked': blocked('198.51.101.10', 8443), 'noDns': nodns('example.com')}))\n"
         )
         direct_results: dict[str, dict[str, bool]] = {}
-        for svc in ("runtime", "tool-gateway", "cell"):
+        for svc in ("app", "cell"):
             d_proc = self._dc("exec", "-T", svc, "python", "-c", direct_script, timeout_s=30)
             if d_proc.returncode != 0:
                 raise RuntimeError(f"direct egress probe failed on {svc}: {d_proc.stderr.strip()}")
@@ -1584,7 +1574,7 @@ class ProdComposeE2EHarness:
             "db.close(); "
             "print(json.dumps({'storageRoot': str(w.privacy_storage_root), 'summary': res}))"
         )
-        maint_proc = self._dc("exec", "-T", "runtime", "python", "-c", worker_maint_script, timeout_s=60)
+        maint_proc = self._dc("exec", "-T", "app", "python", "-c", worker_maint_script, timeout_s=60)
         if maint_proc.returncode != 0:
             raise RuntimeError(f"R17-02 runtime privacy maintenance failed: {maint_proc.stderr.strip()}")
         maint_out = json.loads(maint_proc.stdout.strip().splitlines()[-1])
@@ -1689,7 +1679,7 @@ class ProdComposeE2EHarness:
                 "db.close(); "
                 "print(json.dumps(res))"
             )
-            gc_proc = self._dc("exec", "-T", "runtime", "python", "-c", gc_script, timeout_s=60)
+            gc_proc = self._dc("exec", "-T", "app", "python", "-c", gc_script, timeout_s=60)
             if gc_proc.returncode != 0:
                 raise RuntimeError(f"R17-02 expired DSAR GC failed: {gc_proc.stderr.strip()}")
             gc_res = json.loads(gc_proc.stdout.strip().splitlines()[-1])
@@ -1838,12 +1828,12 @@ class ProdComposeE2EHarness:
             "    return {'code': getattr(exc, 'code', str(exc))}\n"
             "print(json.dumps(asyncio.run(main())))\n"
         )
-        p_api = self._dc("exec", "-T", "api", "python", "-c", api_browser_script, timeout_s=30)
+        p_api = self._dc("exec", "-T", "app", "python", "-c", api_browser_script, timeout_s=30)
         if p_api.returncode != 0:
             raise RuntimeError(f"api->tool-gateway revoked browser probe failed: {p_api.stderr.strip()}")
         browser_code = str(json.loads(p_api.stdout.strip().splitlines()[-1]).get("code") or "")
 
-        p_rt = self._dc("exec", "-T", "runtime", "python", "-c", rt_sandbox_script, timeout_s=30)
+        p_rt = self._dc("exec", "-T", "app", "python", "-c", rt_sandbox_script, timeout_s=30)
         if p_rt.returncode != 0:
             raise RuntimeError(f"runtime->tool-gateway revoked sandbox probe failed: {p_rt.stderr.strip()}")
         sandbox_code = str(json.loads(p_rt.stdout.strip().splitlines()[-1]).get("code") or "")
@@ -2221,19 +2211,19 @@ class ProdComposeE2EHarness:
             "print(json.dumps(sorted(x.name for x in p.iterdir()) if p.is_dir() else []))\n"
         )
         svc_secrets: dict[str, list[str]] = {}
-        for svc in ("api", "cell"):
+        for svc in ("app", "cell"):
             proc = self._dc("exec", "-T", svc, "python", "-c", list_script, timeout_s=30)
             if proc.returncode != 0:
                 raise RuntimeError(f"failed listing /run/secrets on {svc}: {proc.stderr.strip()}")
             svc_secrets[svc] = json.loads(proc.stdout.strip().splitlines()[-1])
 
-        if "attestation_signing_key" in svc_secrets["api"]:
+        if "attestation_signing_key" in svc_secrets["app"]:
             raise RuntimeError("Ed25519 key separation violated: attestation_signing_key present in api")
         if "attestation_signing_key" in svc_secrets["cell"]:
             raise RuntimeError("Ed25519 key separation violated: attestation_signing_key present in cell")
-        if "attestation_verify_key" not in svc_secrets["api"]:
+        if "attestation_verify_key" not in svc_secrets["app"]:
             raise RuntimeError(
-                f"Ed25519 key separation violated: attestation_verify_key missing in api ({svc_secrets['api']})"
+                f"Ed25519 key separation violated: attestation_verify_key missing in api ({svc_secrets['app']})"
             )
 
         return {
@@ -2266,9 +2256,9 @@ class ProdComposeE2EHarness:
             "recoveredTaskCompleted": recovered_run_status == "SUCCEEDED",
             "driftDetected": bool(drift_res.get("driftDetected")),
             "driftCheckElapsedMs": drift_elapsed_ms,
-            "signingKeyAbsentInApi": "attestation_signing_key" not in svc_secrets["api"],
+            "signingKeyAbsentInApi": "attestation_signing_key" not in svc_secrets["app"],
             "signingKeyAbsentInCell": "attestation_signing_key" not in svc_secrets["cell"],
-            "verifyKeyPresentInApi": "attestation_verify_key" in svc_secrets["api"],
+            "verifyKeyPresentInApi": "attestation_verify_key" in svc_secrets["app"],
             "usedEd25519": use_ed25519,
         }
 

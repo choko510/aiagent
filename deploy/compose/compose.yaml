@@ -1,20 +1,17 @@
-# aiagent-md Docker-first Production Stack (ADR-043, D1–D6, R2-03, R2-08).
+# aiagent-md Consolidated Docker Production Stack (4-container Plan A).
 # Standard self-hosting deployment for Linux (x86_64/ARM64) and Windows 11 + WSL2 / Docker Desktop Linux Containers.
 # No KVM, QEMU, libvirt, /dev/kvm, or AF_VSOCK required.
 #
-# Network enforcement (6 logical zones):
-#   db          : `internal: true` (br-aiagent-db) — PostgreSQL + trusted control services only
-#   rpc         : `internal: true` (br-aiagent-rpc) — authenticated HMAC-SHA256 internal RPC
-#   sandbox-rpc : `internal: true` (br-aiagent-sbx) — tool-gateway <-> untrusted cell ONLY
-#   web         : `internal: true` — edge <-> api
-#   egress      : outbound Internet ONLY for `sentinel` (br-aiagent-eg)
-#   edge        : credential-free TCP forwarder bound to 127.0.0.1:8080
+# Container topology (4 containers):
+#   postgres : PostgreSQL 16 + pgvector (`db` internal network only)
+#   sentinel : Permit authority + Trusted Egress proxy + L4 ingress forwarder (ONLY service on `egress`)
+#   app      : Consolidated backend control plane (migrate + model-gateway + tool-gateway + api + relay + runtime)
+#              on internal-only networks (`db`, `rpc`, `sandbox-rpc`; zero direct Internet route)
+#   cell     : Untrusted Execution Cell (`sandbox-rpc` internal network only; no Internet, no DB, no provider secrets)
 #
 # No service mounts /var/run/docker.sock. Control services run non-root (10001), read-only rootfs,
 # cap_drop ALL, no-new-privileges, with explicit CPU/RAM/PID limits.
 # Production start-up fails closed without a verified Docker isolation attestation (`aiagent-ops docker-attest`).
-# Directory mount `/run/aiagent/attestation:ro` is the sole attestation source of truth in Docker Production,
-# ensuring host-side atomic `os.replace()` updates and revocations are immediately visible inside running containers.
 name: aiagent
 
 x-hardening: &hardening
@@ -59,14 +56,8 @@ networks:
   sandbox-rpc:
     internal: true
     driver_opts: {com.docker.network.bridge.name: br-aiagent-sbx}
-  web:
-    internal: true
-    ipam:
-      config:
-        - subnet: ${AIAGENT_WEB_SUBNET:-172.30.241.0/28}
   egress:
     driver_opts: {com.docker.network.bridge.name: br-aiagent-eg}
-  edge: {}
 
 secrets:
   pg_superuser_password: {file: ./secrets/pg_superuser_password}
@@ -144,50 +135,118 @@ services:
       timeout: 5s
       retries: 20
 
-  migrate:  # one-shot: migrations, then per-process login roles. Services start only after it succeeds.
+  sentinel:  # Permit authority + Trusted Egress proxy + L4 ingress forwarder: the ONLY service on `egress`
     <<: *hardening
-    image: ${AIAGENT_IMAGE_PREFIX:-aiagent}/migrate:${TAG:-dev}
-    restart: "no"
-    networks: [db]
+    image: ${AIAGENT_IMAGE_PREFIX:-aiagent}/sentinel:${TAG:-dev}
+    networks: [db, rpc, egress]
+    ports: ["${AIAGENT_BIND_HOST:-127.0.0.1}:${AIAGENT_PORT:-8080}:8080"]
     depends_on: {postgres: {condition: service_healthy}}
-    secrets: [migrate_dsn, login_passwords, memory_tombstone_hmac_key]
+    secrets: [sentinel_dsn, sentinel_rpc_keys, sentinel_permit_key, egress_static_tokens, attestation_verify_key]
+    environment:
+      <<: *env
+      AIAGENT_SENTINEL_DSN_FILE: /run/secrets/sentinel_dsn
+      AIAGENT_SENTINEL_RPC_KEYS_FILE: /run/secrets/sentinel_rpc_keys
+      AIAGENT_SENTINEL_PERMIT_KEY_FILE: /run/secrets/sentinel_permit_key
+      AIAGENT_SENTINEL_ENDPOINT: tcp:0.0.0.0:7103
+      AIAGENT_EGRESS_LISTEN: 0.0.0.0:3128
+      AIAGENT_EGRESS_CONFIG_FILE: /run/aiagent/egress.json
+      AIAGENT_EGRESS_STATIC_TOKENS_FILE: /run/secrets/egress_static_tokens
+      AIAGENT_INGRESS_LISTEN: 0.0.0.0:8080
+      AIAGENT_INGRESS_TARGET: app:8080
+    volumes:
+      - ${AIAGENT_ATTESTATION_HOST_DIR:-./attestation}:/run/aiagent/attestation:ro
+      - ./egress.json:/run/aiagent/egress.json:ro
+    command: ["python", "-m", "aiagent_sentinel.main"]
+    deploy: {resources: {limits: {cpus: "0.5", memory: 192m, pids: 128}}}
+
+  app:  # Consolidated control plane: migrate + model-gateway + tool-gateway + api + relay + runtime
+    <<: *hardening
+    image: ${AIAGENT_IMAGE_PREFIX:-aiagent}/all:${TAG:-dev}
+    networks: [db, rpc, sandbox-rpc]
+    depends_on:
+      postgres: {condition: service_healthy}
+      sentinel: {condition: service_healthy}
+    secrets:
+      - migrate_dsn
+      - login_passwords
+      - api_dsn
+      - runtime_dsn
+      - checkpointer_dsn
+      - model_gateway_dsn
+      - tool_gateway_dsn
+      - relay_dsn
+      - model_gateway_rpc_keys
+      - api_model_rpc_key
+      - api_tool_rpc_key
+      - api_sentinel_rpc_key
+      - preview_capability_key
+      - preview_attestation_key
+      - github_binding_tokens
+      - context_artifact_keys
+      - browser_storage_keys
+      - notification_secret_keys
+      - memory_tombstone_hmac_key
+      - tool_gateway_rpc_keys
+      - runtime_model_rpc_key
+      - runtime_tool_rpc_key
+      - tool_sentinel_client_key
+      - sandbox_rpc_key
+      - sandbox_grant_key
+      - anthropic_api_key
+      - receiver_token
+      - egress_model_token
+      - attestation_verify_key
     environment:
       <<: *env
       AIAGENT_MIGRATE_DSN_FILE: /run/secrets/migrate_dsn
       AIAGENT_LOGIN_PASSWORDS_FILE: /run/secrets/login_passwords
-      AIAGENT_MEMORY_TOMBSTONE_LOG: /var/lib/aiagent/memory-tombstones/memory.jsonl
-      AIAGENT_MEMORY_TOMBSTONE_HMAC_KEY_FILE: /run/secrets/memory_tombstone_hmac_key
-      AIAGENT_ERASURE_TOMBSTONE_LOG: /var/lib/aiagent/memory-tombstones/erasure.jsonl
-      AIAGENT_ERASURE_TOMBSTONE_HMAC_KEY_FILE: /run/secrets/memory_tombstone_hmac_key
-    volumes:
-      - memory_tombstones:/var/lib/aiagent/memory-tombstones
-    entrypoint: ["sh", "-c", "python -m aiagent_core.migrate up && python -m aiagent_core.admin logins && ([ -f /var/lib/aiagent/memory-tombstones/memory.jsonl ] || python -m aiagent_core.admin memory-tombstone-init) && ([ -f /var/lib/aiagent/memory-tombstones/erasure.jsonl ] || [ -f /var/lib/aiagent/memory-tombstones/erasure.jsonl.head ] || python -m aiagent_core.admin erasure-tombstone-init)"]
-    healthcheck: {disable: true}
-
-  api:
-    <<: *hardening
-    image: ${AIAGENT_IMAGE_PREFIX:-aiagent}/api:${TAG:-dev}
-    networks: [db, web, rpc]
-    depends_on:
-      migrate: {condition: service_completed_successfully}
-      model-gateway: {condition: service_healthy}
-      tool-gateway: {condition: service_healthy}
-    secrets: [api_dsn, api_model_rpc_key, api_tool_rpc_key, api_sentinel_rpc_key, browser_storage_keys,
-              notification_secret_keys, memory_tombstone_hmac_key, preview_attestation_key, attestation_verify_key]
-    environment:
-      <<: *env
       AIAGENT_API_DSN_FILE: /run/secrets/api_dsn
-      AIAGENT_MODEL_GATEWAY_ENDPOINT: tcp:model-gateway:7101
-      AIAGENT_API_MODEL_RPC_KEY_FILE: /run/secrets/api_model_rpc_key
-      AIAGENT_TOOL_GATEWAY_ENDPOINT: tcp:tool-gateway:7102
-      AIAGENT_API_TOOL_RPC_KEY_FILE: /run/secrets/api_tool_rpc_key
+      AIAGENT_RUNTIME_DSN_FILE: /run/secrets/runtime_dsn
+      AIAGENT_CHECKPOINTER_DSN_FILE: /run/secrets/checkpointer_dsn
+      AIAGENT_MODEL_GATEWAY_DSN_FILE: /run/secrets/model_gateway_dsn
+      AIAGENT_TOOL_GATEWAY_DSN_FILE: /run/secrets/tool_gateway_dsn
+      AIAGENT_RELAY_DSN_FILE: /run/secrets/relay_dsn
+      AIAGENT_MODEL_GATEWAY_ENDPOINT: tcp:127.0.0.1:7101
+      AIAGENT_TOOL_GATEWAY_ENDPOINT: tcp:127.0.0.1:7102
       AIAGENT_SENTINEL_ENDPOINT: tcp:sentinel:7103
+      AIAGENT_MODEL_GATEWAY_RPC_KEYS_FILE: /run/secrets/model_gateway_rpc_keys
+      AIAGENT_TOOL_GATEWAY_RPC_KEYS_FILE: /run/secrets/tool_gateway_rpc_keys
+      AIAGENT_API_MODEL_RPC_KEY_FILE: /run/secrets/api_model_rpc_key
+      AIAGENT_API_TOOL_RPC_KEY_FILE: /run/secrets/api_tool_rpc_key
       AIAGENT_API_SENTINEL_RPC_KEY_FILE: /run/secrets/api_sentinel_rpc_key
+      AIAGENT_RUNTIME_MODEL_RPC_KEY_FILE: /run/secrets/runtime_model_rpc_key
+      AIAGENT_RUNTIME_TOOL_RPC_KEY_FILE: /run/secrets/runtime_tool_rpc_key
+      AIAGENT_SENTINEL_CLIENT_KEY_FILE: /run/secrets/tool_sentinel_client_key
+      AIAGENT_CONTEXT_ARTIFACT_KEYS_FILE: /run/secrets/context_artifact_keys
+      AIAGENT_ANTHROPIC_API_KEY_FILE: /run/secrets/anthropic_api_key
       AIAGENT_EGRESS_PROXY: http://sentinel:3128
+      AIAGENT_EGRESS_PROXY_MODEL: http://sentinel:3128
+      AIAGENT_EGRESS_MODEL_TOKEN_FILE: /run/secrets/egress_model_token
+      AIAGENT_MODEL_CONSENT: ${AIAGENT_MODEL_CONSENT:-}
+      AIAGENT_MODEL: ${AIAGENT_MODEL:-claude-sonnet-5-5}
+      AIAGENT_WORKER_CONCURRENCY: ${AIAGENT_WORKER_CONCURRENCY:-2}
+      AIAGENT_PREVIEW_CAPABILITY_KEY_FILE: /run/secrets/preview_capability_key
       AIAGENT_PREVIEW_ATTESTATION_KEY_FILE: /run/secrets/preview_attestation_key
       AIAGENT_BROWSER_STORAGE_KEYS_FILE: /run/secrets/browser_storage_keys
       AIAGENT_NOTIFICATION_SECRET_KEYS_FILE: /run/secrets/notification_secret_keys
       AIAGENT_BROWSER_ALLOWED_WEB_HOSTS: ${AIAGENT_BROWSER_ALLOWED_WEB_HOSTS:-}
+      AIAGENT_BROWSER_IDLE_TIMEOUT_S: ${AIAGENT_BROWSER_IDLE_TIMEOUT_S:-180}
+      AIAGENT_BROWSER_IDLE_GRACE_S: ${AIAGENT_BROWSER_IDLE_GRACE_S:-60}
+      AIAGENT_BROWSER_RECYCLE_AFTER_SESSIONS: ${AIAGENT_BROWSER_RECYCLE_AFTER_SESSIONS:-150}
+      AIAGENT_BROWSER_MAX_SESSIONS: ${AIAGENT_BROWSER_MAX_SESSIONS:-4}
+      AIAGENT_SANDBOX_ENDPOINT: ${AIAGENT_SANDBOX_ENDPOINT:-tcp:cell:7000}
+      AIAGENT_SANDBOX_RPC_KEY_FILE: /run/secrets/sandbox_rpc_key
+      AIAGENT_SANDBOX_GRANT_KEY_FILE: /run/secrets/sandbox_grant_key
+      AIAGENT_GITHUB_BINDING_TOKENS_JSON_FILE: /run/secrets/github_binding_tokens
+      AIAGENT_MESSAGE_RECEIVER_URL: ${AIAGENT_MESSAGE_RECEIVER_URL:-}
+      AIAGENT_MESSAGE_RECEIVER_TOKEN_FILE: /run/secrets/receiver_token
+      AIAGENT_MESSAGE_RECEIVER_CREDENTIAL_HOST: ${AIAGENT_MESSAGE_RECEIVER_CREDENTIAL_HOST:-}
+      AIAGENT_SEARCH_BACKEND: ${AIAGENT_SEARCH_BACKEND:-searxng}
+      AIAGENT_SEARCH_URL: ${AIAGENT_SEARCH_URL:-}
+      AIAGENT_SEARCH_PROVIDERS: ${AIAGENT_SEARCH_PROVIDERS:-}
+      AIAGENT_BRAVE_SEARCH_API_KEY: ${AIAGENT_BRAVE_SEARCH_API_KEY:-}
+      AIAGENT_BRAVE_SEARCH_API_KEY_FILE: ${AIAGENT_BRAVE_SEARCH_API_KEY_FILE:-}
+      AIAGENT_SEARCH_TIMEOUT_SECONDS: ${AIAGENT_SEARCH_TIMEOUT_SECONDS:-15}
       AIAGENT_MEMORY_TOMBSTONE_LOG: /var/lib/aiagent/memory-tombstones/memory.jsonl
       AIAGENT_MEMORY_TOMBSTONE_HMAC_KEY_FILE: /run/secrets/memory_tombstone_hmac_key
       AIAGENT_ERASURE_TOMBSTONE_LOG: /var/lib/aiagent/memory-tombstones/erasure.jsonl
@@ -206,167 +265,21 @@ services:
       AIAGENT_DEVICE_ENABLED: ${AIAGENT_DEVICE_ENABLED:-1}
       AIAGENT_DEVICE_REAL_DRIVERS_ENABLED: ${AIAGENT_DEVICE_REAL_DRIVERS_ENABLED:-1}
       AIAGENT_RUST_WEB_DIST_DIR: ${AIAGENT_RUST_WEB_DIST_DIR:-/opt/aiagent/rust-web-dist}
-    volumes:
-      - ${AIAGENT_ATTESTATION_HOST_DIR:-./attestation}:/run/aiagent/attestation:ro
-      - memory_tombstones:/var/lib/aiagent/memory-tombstones
-      - privacy_storage:/var/lib/aiagent/privacy-storage
-    command: ["python", "-m", "aiagent_api.app"]
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=3).status == 200 else 1)"]
-      interval: 15s
-      timeout: 5s
-      retries: 6
-      start_period: 20s
-    deploy: {resources: {limits: {cpus: "0.75", memory: 384m, pids: 256}}}
-
-  edge:  # credential-free TCP forwarder: no secrets, no DB, no agent code
-    <<: *hardening
-    image: ${AIAGENT_IMAGE_PREFIX:-aiagent}/migrate:${TAG:-dev}
-    networks: [web, edge]
-    ports: ["${AIAGENT_BIND_HOST:-127.0.0.1}:${AIAGENT_PORT:-8080}:8080"]
-    depends_on: {api: {condition: service_healthy}}
-    volumes: !reset []
-    command: ["python", "-m", "aiagent_core.tcpforward", "0.0.0.0:8080", "api:8080"]
-    healthcheck:
-      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), timeout=3).close()"]
-      interval: 15s
-      timeout: 5s
-      retries: 6
-    deploy: {resources: {limits: {cpus: "0.25", memory: 64m, pids: 64}}}
-
-  relay:  # Outbox relay + Scheduler (QueuePort producer side)
-    <<: *hardening
-    image: ${AIAGENT_IMAGE_PREFIX:-aiagent}/migrate:${TAG:-dev}
-    networks: [db]
-    depends_on: {migrate: {condition: service_completed_successfully}}
-    secrets: [relay_dsn, attestation_verify_key]
-    environment:
-      <<: *env
-      AIAGENT_RELAY_DSN_FILE: /run/secrets/relay_dsn
-    command: ["python", "-m", "aiagent_core.relay_main"]
-    deploy: {resources: {limits: {cpus: "0.5", memory: 192m, pids: 128}}}
-
-  runtime:
-    <<: *hardening
-    image: ${AIAGENT_IMAGE_PREFIX:-aiagent}/runtime:${TAG:-dev}
-    networks: [db, rpc]
-    depends_on:
-      migrate: {condition: service_completed_successfully}
-      model-gateway: {condition: service_healthy}
-      tool-gateway: {condition: service_healthy}
-    secrets: [runtime_dsn, checkpointer_dsn, runtime_model_rpc_key, runtime_tool_rpc_key, memory_tombstone_hmac_key, attestation_verify_key]
-    environment:
-      <<: *env
-      AIAGENT_RUNTIME_DSN_FILE: /run/secrets/runtime_dsn
-      AIAGENT_CHECKPOINTER_DSN_FILE: /run/secrets/checkpointer_dsn
-      AIAGENT_RUNTIME_MODEL_RPC_KEY_FILE: /run/secrets/runtime_model_rpc_key
-      AIAGENT_RUNTIME_TOOL_RPC_KEY_FILE: /run/secrets/runtime_tool_rpc_key
-      AIAGENT_MODEL_GATEWAY_ENDPOINT: tcp:model-gateway:7101
-      AIAGENT_TOOL_GATEWAY_ENDPOINT: tcp:tool-gateway:7102
-      AIAGENT_MODEL: ${AIAGENT_MODEL:-claude-sonnet-5-5}
-      AIAGENT_WORKER_CONCURRENCY: ${AIAGENT_WORKER_CONCURRENCY:-2}
-      AIAGENT_ERASURE_TOMBSTONE_LOG: /var/lib/aiagent/memory-tombstones/erasure.jsonl
-      AIAGENT_ERASURE_TOMBSTONE_HMAC_KEY_FILE: /run/secrets/memory_tombstone_hmac_key
-      AIAGENT_PRIVACY_STORAGE_DIR: /var/lib/aiagent/privacy-storage
-      AIAGENT_BLOB_DIR: /var/lib/aiagent/privacy-storage
-    volumes:
-      - ${AIAGENT_ATTESTATION_HOST_DIR:-./attestation}:/run/aiagent/attestation:ro
-      - memory_tombstones:/var/lib/aiagent/memory-tombstones
-      - privacy_storage:/var/lib/aiagent/privacy-storage
-    command: ["python", "-m", "aiagent_runtime.worker"]
-    deploy: {replicas: 1, resources: {limits: {cpus: "1.0", memory: 640m, pids: 256}}}
-
-  model-gateway:
-    <<: *hardening
-    image: ${AIAGENT_IMAGE_PREFIX:-aiagent}/gateways:${TAG:-dev}
-    networks: [db, rpc]
-    depends_on: {migrate: {condition: service_completed_successfully}, sentinel: {condition: service_healthy}}
-    secrets: [
-      model_gateway_dsn, model_gateway_rpc_keys, context_artifact_keys, anthropic_api_key, egress_model_token,
-      memory_tombstone_hmac_key, attestation_verify_key,
-    ]
-    environment:
-      <<: *env
-      AIAGENT_MODEL_GATEWAY_DSN_FILE: /run/secrets/model_gateway_dsn
-      AIAGENT_MODEL_GATEWAY_RPC_KEYS_FILE: /run/secrets/model_gateway_rpc_keys
-      AIAGENT_CONTEXT_ARTIFACT_KEYS_FILE: /run/secrets/context_artifact_keys
-      AIAGENT_MODEL_GATEWAY_ENDPOINT: tcp:0.0.0.0:7101
-      AIAGENT_ANTHROPIC_API_KEY_FILE: /run/secrets/anthropic_api_key
-      AIAGENT_EGRESS_PROXY_MODEL: http://sentinel:3128
-      AIAGENT_EGRESS_MODEL_TOKEN_FILE: /run/secrets/egress_model_token
-      AIAGENT_MODEL_CONSENT: ${AIAGENT_MODEL_CONSENT:-}
-      AIAGENT_MEMORY_TOMBSTONE_LOG: /var/lib/aiagent/memory-tombstones/memory.jsonl
-      AIAGENT_MEMORY_TOMBSTONE_HMAC_KEY_FILE: /run/secrets/memory_tombstone_hmac_key
       MEM0_TELEMETRY: "false"
     volumes:
       - ${AIAGENT_ATTESTATION_HOST_DIR:-./attestation}:/run/aiagent/attestation:ro
-      - memory_tombstones:/var/lib/aiagent/memory-tombstones:ro
-    command: ["python", "-m", "aiagent_gateways.servers", "model"]
-    deploy: {resources: {limits: {cpus: "0.75", memory: 384m, pids: 256}}}
-
-  tool-gateway:
-    <<: *hardening
-    image: ${AIAGENT_IMAGE_PREFIX:-aiagent}/gateways:${TAG:-dev}
-    networks: [db, rpc, sandbox-rpc]
-    depends_on:
-      migrate: {condition: service_completed_successfully}
-      sentinel: {condition: service_healthy}
-    secrets: [tool_gateway_dsn, tool_gateway_rpc_keys, tool_sentinel_client_key, browser_storage_keys,
-              sandbox_rpc_key, sandbox_grant_key, preview_capability_key, preview_attestation_key,
-              github_binding_tokens, receiver_token, attestation_verify_key]
-    environment:
-      <<: *env
-      AIAGENT_TOOL_GATEWAY_DSN_FILE: /run/secrets/tool_gateway_dsn
-      AIAGENT_TOOL_GATEWAY_RPC_KEYS_FILE: /run/secrets/tool_gateway_rpc_keys
-      AIAGENT_TOOL_GATEWAY_ENDPOINT: tcp:0.0.0.0:7102
-      AIAGENT_SENTINEL_ENDPOINT: tcp:sentinel:7103
-      AIAGENT_SENTINEL_CLIENT_KEY_FILE: /run/secrets/tool_sentinel_client_key
-      AIAGENT_EGRESS_PROXY: http://sentinel:3128
-      AIAGENT_BROWSER_STORAGE_KEYS_FILE: /run/secrets/browser_storage_keys
-      AIAGENT_BROWSER_ALLOWED_WEB_HOSTS: ${AIAGENT_BROWSER_ALLOWED_WEB_HOSTS:-}
-      AIAGENT_BROWSER_IDLE_TIMEOUT_S: ${AIAGENT_BROWSER_IDLE_TIMEOUT_S:-180}
-      AIAGENT_BROWSER_IDLE_GRACE_S: ${AIAGENT_BROWSER_IDLE_GRACE_S:-60}
-      AIAGENT_BROWSER_RECYCLE_AFTER_SESSIONS: ${AIAGENT_BROWSER_RECYCLE_AFTER_SESSIONS:-150}
-      AIAGENT_BROWSER_MAX_SESSIONS: ${AIAGENT_BROWSER_MAX_SESSIONS:-4}
-      AIAGENT_SANDBOX_ENDPOINT: ${AIAGENT_SANDBOX_ENDPOINT:-tcp:cell:7000}
-      AIAGENT_SANDBOX_RPC_KEY_FILE: /run/secrets/sandbox_rpc_key
-      AIAGENT_SANDBOX_GRANT_KEY_FILE: /run/secrets/sandbox_grant_key
-      AIAGENT_PREVIEW_CAPABILITY_KEY_FILE: /run/secrets/preview_capability_key
-      AIAGENT_PREVIEW_ATTESTATION_KEY_FILE: /run/secrets/preview_attestation_key
-      AIAGENT_GITHUB_BINDING_TOKENS_JSON_FILE: /run/secrets/github_binding_tokens
-      AIAGENT_MESSAGE_RECEIVER_URL: ${AIAGENT_MESSAGE_RECEIVER_URL:-}
-      AIAGENT_MESSAGE_RECEIVER_TOKEN_FILE: /run/secrets/receiver_token
-      AIAGENT_MESSAGE_RECEIVER_CREDENTIAL_HOST: ${AIAGENT_MESSAGE_RECEIVER_CREDENTIAL_HOST:-}
-      AIAGENT_SEARCH_BACKEND: ${AIAGENT_SEARCH_BACKEND:-searxng}
-      AIAGENT_SEARCH_URL: ${AIAGENT_SEARCH_URL:-}
-      AIAGENT_SEARCH_PROVIDERS: ${AIAGENT_SEARCH_PROVIDERS:-}
-      AIAGENT_BRAVE_SEARCH_API_KEY: ${AIAGENT_BRAVE_SEARCH_API_KEY:-}
-      AIAGENT_BRAVE_SEARCH_API_KEY_FILE: ${AIAGENT_BRAVE_SEARCH_API_KEY_FILE:-}
-      AIAGENT_SEARCH_TIMEOUT_SECONDS: ${AIAGENT_SEARCH_TIMEOUT_SECONDS:-15}
+      - memory_tombstones:/var/lib/aiagent/memory-tombstones
+      - privacy_storage:/var/lib/aiagent/privacy-storage
+      - embedding_models:/var/lib/aiagent/embedding-models
     shm_size: ${AIAGENT_BROWSER_SHM_SIZE:-256m}
-    command: ["python", "-m", "aiagent_gateways.servers", "tool"]
-    deploy: {resources: {limits: {cpus: "0.75", memory: 1536m, pids: 384}}}
-
-  sentinel:  # permit authority + Trusted Egress proxy: the ONLY service on the `egress` network
-    <<: *hardening
-    image: ${AIAGENT_IMAGE_PREFIX:-aiagent}/sentinel:${TAG:-dev}
-    networks: [db, rpc, egress]
-    depends_on: {migrate: {condition: service_completed_successfully}}
-    secrets: [sentinel_dsn, sentinel_rpc_keys, sentinel_permit_key, egress_static_tokens, attestation_verify_key]
-    environment:
-      <<: *env
-      AIAGENT_SENTINEL_DSN_FILE: /run/secrets/sentinel_dsn
-      AIAGENT_SENTINEL_RPC_KEYS_FILE: /run/secrets/sentinel_rpc_keys
-      AIAGENT_SENTINEL_PERMIT_KEY_FILE: /run/secrets/sentinel_permit_key
-      AIAGENT_SENTINEL_ENDPOINT: tcp:0.0.0.0:7103
-      AIAGENT_EGRESS_LISTEN: 0.0.0.0:3128
-      AIAGENT_EGRESS_CONFIG_FILE: /run/aiagent/egress.json
-      AIAGENT_EGRESS_STATIC_TOKENS_FILE: /run/secrets/egress_static_tokens
-    volumes:
-      - ${AIAGENT_ATTESTATION_HOST_DIR:-./attestation}:/run/aiagent/attestation:ro
-      - ./egress.json:/run/aiagent/egress.json:ro
-    command: ["python", "-m", "aiagent_sentinel.main"]
-    deploy: {resources: {limits: {cpus: "0.5", memory: 192m, pids: 128}}}
+    command: ["python", "-m", "aiagent_core.app_supervisor"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:9100/readyz', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 45s
+    deploy: {resources: {limits: {cpus: "2.5", memory: 3584m, pids: 768}}}
 
   cell:  # Untrusted Execution Cell: isolated on sandbox-rpc (no Internet, no DB, no user/provider secrets)
     image: ${AIAGENT_IMAGE_PREFIX:-aiagent}/cell:${TAG:-dev}
@@ -408,6 +321,8 @@ volumes:
   # External to PostgreSQL backups/PITR. Back up independently; never restore from the same PITR snapshot as PG.
   memory_tombstones:
     name: ${AIAGENT_MEMORY_TOMBSTONE_VOLUME:-aiagent-memory-tombstones}
-  # Shared persistent privacy & blob storage mounted identically into `api` and `runtime` (R17-02).
+  # Shared persistent privacy & blob storage mounted into `app` (R17-02).
   privacy_storage:
     name: ${AIAGENT_PRIVACY_STORAGE_VOLUME:-aiagent-privacy-storage}
+  embedding_models:
+    name: ${AIAGENT_EMBEDDING_MODELS_VOLUME:-aiagent-embedding-models}

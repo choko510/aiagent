@@ -8,50 +8,21 @@ services:
       resources:
         limits: {cpus: "2.0", memory: 2048m, pids: 256}
 
-  api:
-    environment:
-      AIAGENT_RESOURCE_PROFILE: expanded-8g
-    deploy:
-      resources:
-        limits: {cpus: "1.0", memory: 512m, pids: 256}
-
-  relay:
-    environment:
-      AIAGENT_RESOURCE_PROFILE: expanded-8g
-    deploy:
-      resources:
-        limits: {cpus: "0.5", memory: 256m, pids: 256}
-
-  runtime:
-    environment:
-      AIAGENT_RESOURCE_PROFILE: expanded-8g
-      AIAGENT_WORKER_CONCURRENCY: "2"
-    deploy:
-      replicas: 2
-      resources:
-        limits: {cpus: "1.0", memory: 1024m, pids: 256}
-
-  model-gateway:
-    environment:
-      AIAGENT_RESOURCE_PROFILE: expanded-8g
-    deploy:
-      resources:
-        limits: {cpus: "1.0", memory: 512m, pids: 256}
-
-  tool-gateway:
-    environment:
-      AIAGENT_RESOURCE_PROFILE: expanded-8g
-      AIAGENT_BROWSER_IDLE_TIMEOUT_S: "300"
-    deploy:
-      resources:
-        limits: {cpus: "1.0", memory: 512m, pids: 256}
-
   sentinel:
     environment:
       AIAGENT_RESOURCE_PROFILE: expanded-8g
     deploy:
       resources:
         limits: {cpus: "1.0", memory: 256m, pids: 256}
+
+  app:
+    environment:
+      AIAGENT_RESOURCE_PROFILE: expanded-8g
+      AIAGENT_WORKER_CONCURRENCY: "4"
+      AIAGENT_BROWSER_IDLE_TIMEOUT_S: "300"
+    deploy:
+      resources:
+        limits: {cpus: "4.0", memory: 4096m, pids: 1024}
 
   cell:
     environment:

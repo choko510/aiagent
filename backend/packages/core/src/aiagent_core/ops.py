@@ -152,21 +152,12 @@ BOOTSTRAP_STATES: tuple[str, ...] = (
 BOOTSTRAP_FAILURE_STATES: frozenset[str] = frozenset({"DEGRADED", "BLOCKED", "FAILED"})
 CONTROL_PLANE_SERVICES: tuple[str, ...] = (
     "sentinel",
-    "model-gateway",
-    "tool-gateway",
-    "runtime",
-    "relay",
-    "api",
-    "edge",
+    "app",
 )
 REQUIRED_RUNTIME_CONTAINERS: tuple[str, ...] = (
     "postgres",
     "sentinel",
-    "model-gateway",
-    "tool-gateway",
-    "runtime",
-    "relay",
-    "api",
+    "app",
     "cell",
 )
 BOOTSTRAP_REQUIRED_IMAGES: tuple[str, ...] = (

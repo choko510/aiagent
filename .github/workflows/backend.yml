@@ -597,28 +597,13 @@ jobs:
           docker volume create "$AIAGENT_MEMORY_TOMBSTONE_VOLUME"
           docker run --rm --user 0:0 -v "$AIAGENT_MEMORY_TOMBSTONE_VOLUME:/data" aiagent/all:dev chown 10001:10001 /data
           docker compose -p aiagentdev -f deploy/compose/compose.yaml -f deploy/compose/compose.dev.yaml \
-            run --rm --no-deps --entrypoint python migrate -m aiagent_core.admin memory-tombstone-init
-          # CI-only readiness polling: identical health commands and start periods.
-          # API and edge override the inherited healthcheck in the base YAML,
-          # so they have Docker defaults (30s * 3 retries) and no start_period.
-          # Do not set start_interval there: Docker requires a nonzero start_period.
-          # Preserve the nominal failure budgets (90s and 60s respectively).
+            run --rm --no-deps --entrypoint python app -m aiagent_core.admin memory-tombstone-init
           health_override="$(mktemp)"
           trap 'rm -f "$health_override"' EXIT
           cat > "$health_override" <<'YAML'
           services:
-            api:
-              healthcheck: {interval: 2s, retries: 45}
-            edge:
-              healthcheck: {interval: 2s, retries: 45}
-            relay:
-              healthcheck: {interval: 2s, start_period: 20s, start_interval: 1s, retries: 30}
-            runtime:
-              healthcheck: {interval: 2s, start_period: 20s, start_interval: 1s, retries: 30}
-            model-gateway:
-              healthcheck: {interval: 2s, start_period: 20s, start_interval: 1s, retries: 30}
-            tool-gateway:
-              healthcheck: {interval: 2s, start_period: 20s, start_interval: 1s, retries: 30}
+            app:
+              healthcheck: {interval: 2s, start_period: 45s, start_interval: 1s, retries: 45}
             sentinel:
               healthcheck: {interval: 2s, start_period: 20s, start_interval: 1s, retries: 30}
           YAML

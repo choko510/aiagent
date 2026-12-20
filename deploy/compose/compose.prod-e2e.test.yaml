@@ -3,18 +3,9 @@
 # Invariants strictly preserved from production `compose.yaml`:
 # - `AIAGENT_PROFILE` remains `production` (NEVER `development` or `test`).
 # - `FakeModelProvider` is NEVER enabled (`AIAGENT_MODEL` stays `claude-sonnet-5-5`).
-# - Real production secrets, real HMAC-SHA256 Docker isolation attestation (`isolation.json`),
+# - Real production secrets, real Docker isolation attestation (`isolation.json`),
 #   real PostgreSQL 16 (`pgvector/pgvector:pg16`), real internal networks (`db`, `rpc`,
-#   `sandbox-rpc`, `web`), and real hardened `cell` (seccomp + Landlock + cgroup v2) remain 100% intact.
-#
-# This overlay ONLY adds:
-# 1. Internal `e2e-egress` network (`internal: true`) attached ONLY to `sentinel` and `e2e-world`.
-#    Uses non-RFC1918 subnet `198.51.101.0/24` strictly on this isolated internal bridge so Sentinel's
-#    production `allow_private` prohibition and `is_public()` SSRF check remain 100% unmodified.
-# 2. Local test-only `e2e-world` server emulating Anthropic Messages API over HTTPS (`:8443`)
-#    plus an HTTP allowed-probe endpoint (`:8099`), reachable ONLY through `sentinel`.
-# 3. `model-gateway` configured with `AIAGENT_ANTHROPIC_URL=https://e2e-world:8443/v1/messages`
-#    and the ephemeral E2E CA bundle mounted read-only so real TLS verification succeeds via Sentinel.
+#   `sandbox-rpc`), and real hardened `cell` (seccomp + Landlock + cgroup v2) remain 100% intact.
 
 networks:
   e2e-egress:
@@ -27,18 +18,20 @@ services:
   sentinel:
     networks: [db, rpc, egress, e2e-egress]
 
-  model-gateway:
+  app:
     environment:
       AIAGENT_ANTHROPIC_URL: https://e2e-world:8443/v1/messages
       AIAGENT_MODEL_CONSENT: "*:anthropic"
       AIAGENT_MODEL_RATES_JSON: '{"claude-sonnet-5-5":{"inputMicroUsdPer1M":3000000,"outputMicroUsdPer1M":15000000}}'
     volumes:
       - ${AIAGENT_ATTESTATION_HOST_DIR:-./attestation}:/run/aiagent/attestation:ro
-      - memory_tombstones:/var/lib/aiagent/memory-tombstones:ro
+      - memory_tombstones:/var/lib/aiagent/memory-tombstones
+      - privacy_storage:/var/lib/aiagent/privacy-storage
+      - embedding_models:/var/lib/aiagent/embedding-models
       - ${AIAGENT_E2E_CA_BUNDLE_FILE:-./e2e-ca-bundle.pem}:${AIAGENT_E2E_CERTIFI_PATH:-/opt/venv/lib/python3.13/site-packages/certifi/cacert.pem}:ro
 
   e2e-world:
-    image: ${AIAGENT_IMAGE_PREFIX:-aiagent}/gateways:${TAG:-dev}
+    image: ${AIAGENT_IMAGE_PREFIX:-aiagent}/all:${TAG:-dev}
     restart: unless-stopped
     read_only: true
     user: "10001:10001"

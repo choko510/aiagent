@@ -155,12 +155,15 @@ def _make_mock_compose_config_json() -> str:
     services: dict[str, object] = {}
     for svc in docker_attestation.CONTROL_SERVICES:
         sec_list = [f"{svc}_dsn"]
-        if svc == "api":
-            sec_list = ["api_dsn", "api_model_rpc_key"]
-        elif svc == "model-gateway":
-            sec_list = ["model_gateway_dsn", "model_gateway_rpc_keys"]
-        elif svc == "tool-gateway":
-            sec_list = ["tool_gateway_dsn", "tool_gateway_rpc_keys"]
+        if svc == "app":
+            sec_list = [
+                "api_dsn",
+                "api_model_rpc_key",
+                "model_gateway_dsn",
+                "model_gateway_rpc_keys",
+                "tool_gateway_dsn",
+                "tool_gateway_rpc_keys",
+            ]
         services[svc] = {
             "image": f"aiagent/{svc}:dev",
             "user": "10001:10001",
@@ -202,13 +205,16 @@ def _make_docker_inspect_json(services: tuple[str, ...]) -> str:
             ["sandbox_rpc_key", "sandbox_grant_key"]
             if is_cell
             else (
-                ["api_dsn", "api_model_rpc_key"]
-                if svc == "api"
-                else (
-                    ["model_gateway_dsn", "model_gateway_rpc_keys"]
-                    if svc == "model-gateway"
-                    else (["tool_gateway_dsn", "tool_gateway_rpc_keys"] if svc == "tool-gateway" else [f"{svc}_dsn"])
-                )
+                [
+                    "api_dsn",
+                    "api_model_rpc_key",
+                    "model_gateway_dsn",
+                    "model_gateway_rpc_keys",
+                    "tool_gateway_dsn",
+                    "tool_gateway_rpc_keys",
+                ]
+                if svc == "app"
+                else [f"{svc}_dsn"]
             )
         )
         nets = (
@@ -637,7 +643,7 @@ def test_r2_04_cold_bootstrap_never_ready_on_readiness_failures(
     assert saved is not None and saved.bootstrapState == expected_state
 
 
-@pytest.mark.parametrize("stopped_svc", ["postgres", "model-gateway"])
+@pytest.mark.parametrize("stopped_svc", ["postgres", "app"])
 def test_r2_04_cold_bootstrap_fails_when_required_container_stopped(tmp_path: Path, stopped_svc: str) -> None:
     paths = _setup_bootstrap_fixture(tmp_path, with_provider_key=True, populate_all_secrets=True)
     rows = [

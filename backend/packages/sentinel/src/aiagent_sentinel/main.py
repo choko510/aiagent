@@ -19,6 +19,7 @@ from aiagent_core.db import Database
 from aiagent_core.logging import setup
 from aiagent_core.rpc import Endpoint, RpcServer, parse_keys
 from aiagent_core.service import Lifecycle
+from aiagent_core.tcpforward import start_forwarder
 from aiagent_domain.rpcwire import RpcError
 
 from .authority import _EMPTY_BODY_SHA256, Sentinel, load_config
@@ -255,8 +256,14 @@ async def serve() -> None:
     await srv.start()
     host, _, port = config.env("AIAGENT_EGRESS_LISTEN", "127.0.0.1:3128").rpartition(":")
     await proxy.start(host, int(port))
+    ingress_listen = os.environ.get("AIAGENT_INGRESS_LISTEN", "").strip()
+    ingress_target = os.environ.get("AIAGENT_INGRESS_TARGET", "").strip()
+    ingress_srv = await start_forwarder(ingress_listen, ingress_target) if (ingress_listen and ingress_target) else None
     await life.start_health()
     await life.stopping.wait()
+    if ingress_srv is not None:
+        ingress_srv.close()
+        await ingress_srv.wait_closed()
     await proxy.close()
     await srv.close()
     await life.close()

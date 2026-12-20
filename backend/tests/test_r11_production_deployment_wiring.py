@@ -104,17 +104,15 @@ def test_r11_02_compose_secret_isolation_and_gen_secrets_idempotency(tmp_path: P
     compose_dg = yaml.safe_load(
         (REPO_ROOT / "deploy" / "compose" / "compose.device-gateway.yaml").read_text(encoding="utf-8")
     )
-    api_svc = compose_dg["services"]["api"]
-    tg_svc = compose_dg["services"]["tool-gateway"]
+    app_svc = compose_dg["services"]["app"]
     dg_svc = compose_dg["services"]["device-gateway"]
 
-    # Strict caller-scoped secret isolation
-    assert api_svc["secrets"] == ["api_device_rpc_key"]
-    assert "AIAGENT_DEVICE_CONTROL_SIGNING_KEY_FILE" not in api_svc["environment"]
-    assert api_svc["environment"]["AIAGENT_DEVICE_STRICT_SECRET_SCOPING"] == "1"
-
-    assert set(tg_svc["secrets"]) == {"tool_device_rpc_key", "device_control_signing_key"}
-    assert "AIAGENT_DEVICE_CONTROL_SIGNING_KEY_FILE" in tg_svc["environment"]
+    # Consolidated app carries caller-scoped RPC keys (mapped per child by app_supervisor) + control signing key
+    assert set(app_svc["secrets"]) == {"api_device_rpc_key", "tool_device_rpc_key", "device_control_signing_key"}
+    assert app_svc["environment"]["AIAGENT_DEVICE_STRICT_SECRET_SCOPING"] == "1"
+    assert "AIAGENT_API_DEVICE_GATEWAY_RPC_KEY_FILE" in app_svc["environment"]
+    assert "AIAGENT_TOOL_DEVICE_GATEWAY_RPC_KEY_FILE" in app_svc["environment"]
+    assert "AIAGENT_DEVICE_CONTROL_SIGNING_KEY_FILE" in app_svc["environment"]
 
     assert set(dg_svc["secrets"]) == {"relay_dsn", "device_gateway_rpc_keys", "attestation_verify_key"}
     assert "device_control_signing_key" not in dg_svc["secrets"]

@@ -49,7 +49,7 @@ def test_step_manifest_covers_all_20_mandatory_steps() -> None:
 
 
 def test_required_production_images_and_honesty_constants() -> None:
-    assert set(e2e_mod.REQUIRED_IMAGES) == {"api", "runtime", "gateways", "sentinel", "migrate", "cell"}
+    assert set(e2e_mod.REQUIRED_IMAGES) == {"all", "sentinel", "cell"}
     assert e2e_mod.EXPECTED_SCHEMA_VERSION == e2e_mod.discover_expected_schema_version()
     assert e2e_mod.EXPECTED_SCHEMA_VERSION >= 1
     assert e2e_mod.PROVIDER_MODE == "local_test_fixture_via_sentinel"
@@ -162,7 +162,7 @@ def test_overlay_validator_rejects_dev_profile_or_fakemodel(tmp_path: Path) -> N
 
     # Reject AIAGENT_PROFILE=development
     bad_prof = json.loads(json.dumps(base))
-    bad_prof["services"]["model-gateway"]["environment"]["AIAGENT_PROFILE"] = "development"
+    bad_prof["services"]["app"]["environment"]["AIAGENT_PROFILE"] = "development"
     p1 = tmp_path / "bad_prof.yaml"
     p1.write_text(yaml.safe_dump(bad_prof), encoding="utf-8")
     with pytest.raises(ValueError, match="AIAGENT_PROFILE"):
@@ -170,7 +170,7 @@ def test_overlay_validator_rejects_dev_profile_or_fakemodel(tmp_path: Path) -> N
 
     # Reject FakeModel
     bad_fake = json.loads(json.dumps(base))
-    bad_fake["services"]["model-gateway"]["environment"]["AIAGENT_MODEL"] = "fake-gateway"
+    bad_fake["services"]["app"]["environment"]["AIAGENT_MODEL"] = "fake-gateway"
     p2 = tmp_path / "bad_fake.yaml"
     p2.write_text(yaml.safe_dump(bad_fake), encoding="utf-8")
     with pytest.raises(ValueError, match="FakeModel"):
@@ -186,7 +186,7 @@ def test_overlay_validator_rejects_dev_profile_or_fakemodel(tmp_path: Path) -> N
 
     # Reject plain HTTP Anthropic URL
     bad_http = json.loads(json.dumps(base))
-    bad_http["services"]["model-gateway"]["environment"]["AIAGENT_ANTHROPIC_URL"] = "http://e2e-world:8099/v1/messages"
+    bad_http["services"]["app"]["environment"]["AIAGENT_ANTHROPIC_URL"] = "http://e2e-world:8099/v1/messages"
     p4 = tmp_path / "bad_http.yaml"
     p4.write_text(yaml.safe_dump(bad_http), encoding="utf-8")
     with pytest.raises(ValueError, match="https://e2e-world:"):
@@ -762,7 +762,7 @@ def test_step_20_live_revocation_and_recovery_report_contract(tmp_path: Path, mo
 
     def _fake_dc(*args: str, timeout_s: int = 240) -> subprocess.CompletedProcess[str]:
         del timeout_s
-        if "api" in args:
+        if "app" in args:
             return subprocess.CompletedProcess(
                 list(args), 0, stdout='["api_dsn", "attestation_verify_key"]\n', stderr=""
             )

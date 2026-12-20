@@ -5,23 +5,6 @@
 #
 # Usage:
 #   docker compose -f compose.yaml -f compose.asr.yaml up -d
-#
-# Sizing profiles (override via environment or .env):
-#   - Minimum  (1 vCPU / 2 GiB host, tight budget; peak INT8 RSS ~550-650 MiB,
-#               so 512m risks OOM under long utterances while 768m is safe default):
-#       AIAGENT_ASR_PRESET=low_resource, AIAGENT_ASR_ENCODER_THREADS=1,
-#       AIAGENT_ASR_MAX_CONCURRENCY=1, AIAGENT_ASR_IDLE_UNLOAD_SECONDS=60,
-#       AIAGENT_ASR_MEM_LIMIT=768m, AIAGENT_ASR_CPU_LIMIT=1.0
-#   - Low      (4 GiB host, overlay default):
-#       AIAGENT_ASR_PRESET=low_resource, AIAGENT_ASR_ENCODER_THREADS=1,
-#       AIAGENT_ASR_MAX_CONCURRENCY=1, AIAGENT_ASR_IDLE_UNLOAD_SECONDS=120,
-#       AIAGENT_ASR_MEM_LIMIT=768m, AIAGENT_ASR_CPU_LIMIT=1.0
-#   - Balanced (8 GiB+ host, 2 vCPU, higher throughput without CFS oversubscription;
-#               keep ENCODER_THREADS * MAX_CONCURRENCY <= CPU_LIMIT: 1x2 for throughput
-#               or 2x1 for lower single-request latency):
-#       AIAGENT_ASR_PRESET=balanced, AIAGENT_ASR_ENCODER_THREADS=1,
-#       AIAGENT_ASR_MAX_CONCURRENCY=2, AIAGENT_ASR_IDLE_UNLOAD_SECONDS=300,
-#       AIAGENT_ASR_MEM_LIMIT=1536m, AIAGENT_ASR_CPU_LIMIT=2.0
 
 x-hardening: &hardening
   read_only: true
@@ -41,7 +24,7 @@ secrets:
     file: "${AIAGENT_SECRETS_DIR:-./secrets}/asr_worker_rpc_keys"
 
 services:
-  api:
+  app:
     secrets:
       - api_asr_rpc_key
     environment:
@@ -52,18 +35,6 @@ services:
       AIAGENT_ASR_MAX_INPUT_BYTES: "${AIAGENT_ASR_MAX_INPUT_BYTES:-67108864}"
       AIAGENT_ASR_MAX_SPOOL_BYTES: "${AIAGENT_ASR_MAX_SPOOL_BYTES:-100663296}"
       AIAGENT_ASR_TIMEOUT_SECONDS: "${AIAGENT_ASR_TIMEOUT_SECONDS:-600}"
-
-  model-gateway:
-    environment:
-      AIAGENT_ASR_ENABLED: "${AIAGENT_ASR_ENABLED:-1}"
-      AIAGENT_ASR_EXECUTION_MODE: worker
-      AIAGENT_ASR_WORKER_ENDPOINT: tcp:asr-worker:9110
-
-  tool-gateway:
-    environment:
-      AIAGENT_ASR_ENABLED: "${AIAGENT_ASR_ENABLED:-1}"
-      AIAGENT_ASR_EXECUTION_MODE: worker
-      AIAGENT_ASR_WORKER_ENDPOINT: tcp:asr-worker:9110
 
   asr-worker:
     <<: *hardening
