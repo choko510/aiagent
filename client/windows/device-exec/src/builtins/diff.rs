@@ -1,5 +1,6 @@
 //! Linear-space Myers-Hirschberg line diff ported from `fastsh/src/diff.rs`
-//! (commit `ed05f34362725afe932bfbaa76f1fa270ec9512e`), wrapped for typed `CompareFiles`.
+//! (commit `ed05f34362725afe932bfbaa76f1fa270ec9512e` + `disjoint_mid` fast-path from `v1.5.0` / `8e96fce`),
+//! wrapped for typed `CompareFiles`.
 
 use crate::builtins::read_text_bytes_for_encoding;
 use crate::encoding::{decode_bytes_truncated, resolve_encoding_mode, EncodingMode};
@@ -32,7 +33,7 @@ pub fn normalize_diff_line(s: &str, ignore_case: bool, ignore_ws: bool) -> Strin
     out
 }
 
-fn intern_lines<'a>(a: &'a [String], b: &'a [String]) -> (Vec<u32>, Vec<u32>) {
+fn intern_lines<'a>(a: &'a [String], b: &'a [String]) -> (Vec<u32>, Vec<u32>, usize) {
     let mut ids: HashMap<&'a str, u32> = HashMap::with_capacity(a.len() + b.len());
     let mut next_id = 0u32;
     let mut intern = |s: &'a str| -> u32 {
@@ -47,7 +48,7 @@ fn intern_lines<'a>(a: &'a [String], b: &'a [String]) -> (Vec<u32>, Vec<u32>) {
     };
     let ka: Vec<u32> = a.iter().map(|s| intern(s.as_str())).collect();
     let kb: Vec<u32> = b.iter().map(|s| intern(s.as_str())).collect();
-    (ka, kb)
+    (ka, kb, next_id as usize)
 }
 
 /// Computes a minimal edit script using linear-space Myers-Hirschberg with safe fallback.
@@ -56,7 +57,7 @@ pub fn compute_diff_ops(
     a: &[String],
     b: &[String],
 ) -> Result<Vec<DiffOp>, NativeError> {
-    let (ka, kb) = intern_lines(a, b);
+    let (ka, kb, num_ids) = intern_lines(a, b);
     let mut ops = Vec::with_capacity(ka.len().max(kb.len()));
 
     let mut prefix = 0usize;
@@ -75,7 +76,28 @@ pub fn compute_diff_ops(
 
     let a_end = ka.len() - suffix;
     let b_end = kb.len() - suffix;
-    if prefix < a_end || prefix < b_end {
+    let mid_a = &ka[prefix..a_end];
+    let mid_b = &kb[prefix..b_end];
+    // Disjoint middles have an empty LCS, so the only valid edit script is
+    // delete-all + insert-all. One bitmap pass over dense interned IDs is O(N)
+    // and avoids quadratic Myers-Hirschberg work on unrelated large regions
+    // (backported from fastsh v1.5.0 / 8e96fce).
+    let disjoint_mid = mid_a.len().saturating_mul(mid_b.len()) > 4096 && {
+        let mut in_a = vec![false; num_ids];
+        for &id in mid_a {
+            in_a[id as usize] = true;
+        }
+        mid_b.iter().all(|&id| !in_a[id as usize])
+    };
+    if disjoint_mid {
+        ctx.check_abort()?;
+        for i in prefix..a_end {
+            ops.push(DiffOp::Delete(i));
+        }
+        for j in prefix..b_end {
+            ops.push(DiffOp::Insert(j));
+        }
+    } else if prefix < a_end || prefix < b_end {
         let max_len = (a_end - prefix) + (b_end - prefix);
         let mut vf = vec![0isize; 2 * max_len + 3];
         let mut vb = vec![0isize; 2 * max_len + 3];
@@ -376,4 +398,87 @@ pub fn execute_compare_files(
         changes,
         truncated,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::NativeExecConfig;
+    use crate::native::DirectFsProvider;
+    use crate::security::WorkspacePathFence;
+    use std::time::{Duration, Instant};
+
+    fn test_ctx<'a>(
+        config: &'a NativeExecConfig,
+        fence: &'a WorkspacePathFence,
+        provider: &'a DirectFsProvider,
+    ) -> NativeExecContext<'a> {
+        NativeExecContext {
+            config,
+            fence,
+            provider,
+            cancel: None,
+            deadline: Instant::now() + Duration::from_secs(10),
+        }
+    }
+
+    fn apply_ops(a: &[String], b: &[String], ops: &[DiffOp]) -> Vec<String> {
+        let mut out = Vec::new();
+        for &op in ops {
+            match op {
+                DiffOp::Equal(i) => out.push(a[i].clone()),
+                DiffOp::Insert(j) => out.push(b[j].clone()),
+                DiffOp::Delete(_) => {}
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn disjoint_inputs_emit_delete_all_then_insert_all() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fence = WorkspacePathFence::new(tmp.path()).unwrap();
+        let config = NativeExecConfig::default();
+        let provider = DirectFsProvider;
+        let ctx = test_ctx(&config, &fence, &provider);
+
+        let a: Vec<String> = (0..300).map(|i| format!("a{i}")).collect();
+        let b: Vec<String> = (0..300).map(|i| format!("b{i}")).collect();
+        let ops = compute_diff_ops(&ctx, &a, &b).unwrap();
+        assert_eq!(apply_ops(&a, &b, &ops), b);
+        let expected: Vec<DiffOp> = (0..300)
+            .map(DiffOp::Delete)
+            .chain((0..300).map(DiffOp::Insert))
+            .collect();
+        assert_eq!(ops, expected);
+    }
+
+    #[test]
+    fn disjoint_middle_keeps_shared_prefix_and_suffix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fence = WorkspacePathFence::new(tmp.path()).unwrap();
+        let config = NativeExecConfig::default();
+        let provider = DirectFsProvider;
+        let ctx = test_ctx(&config, &fence, &provider);
+
+        let mut a: Vec<String> = vec!["head".to_string()];
+        a.extend((0..100).map(|i| format!("a{i}")));
+        a.push("tail".to_string());
+        let mut b: Vec<String> = vec!["head".to_string()];
+        b.extend((0..80).map(|i| format!("b{i}")));
+        b.push("tail".to_string());
+
+        let ops = compute_diff_ops(&ctx, &a, &b).unwrap();
+        assert_eq!(apply_ops(&a, &b, &ops), b);
+        assert_eq!(ops.first(), Some(&DiffOp::Equal(0)));
+        assert_eq!(ops.last(), Some(&DiffOp::Equal(101)));
+        assert_eq!(
+            ops.iter().filter(|o| matches!(o, DiffOp::Delete(_))).count(),
+            100
+        );
+        assert_eq!(
+            ops.iter().filter(|o| matches!(o, DiffOp::Insert(_))).count(),
+            80
+        );
+    }
 }
