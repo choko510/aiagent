@@ -4,17 +4,18 @@ param(
     [switch]$EnableStartup,
     [switch]$SkipChecksumVerify,
     [switch]$LaunchAfterInstall,
+    [switch]$OpenExtensionFolder,
     [string[]]$ChromeExtensionIds = @()
 )
 
 $ErrorActionPreference = "Stop"
+$DefaultChromeExtensionId = "inippngcnpjkcoceneolaammajgjidkb"
 
 # Enforce per-user non-admin installation posture:
 # NEVER elevate to Administrator, NEVER write to HKLM, and NEVER install a Session 0 SYSTEM service.
 if ([string]::IsNullOrWhiteSpace($InstallDir)) {
     throw "InstallDir cannot be empty. Ensure LOCALAPPDATA is set or pass -InstallDir."
 }
-$InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
 
 $SourceDir = $PSScriptRoot
 $ManifestPath = Join-Path $SourceDir "manifest.json"
@@ -143,8 +144,8 @@ Copy-Item -Path $AgentSrc -Destination (Join-Path $BinDir "aiagent-device.exe") 
 if (Test-Path $ChromeHostSrc) {
     Copy-Item -Path $ChromeHostSrc -Destination (Join-Path $BinDir "aiagent-chrome-host.exe") -Force
 }
+$ChromeExtDst = Join-Path $InstallDir "chrome-extension"
 if (Test-Path $ChromeExtSrc) {
-    $ChromeExtDst = Join-Path $InstallDir "chrome-extension"
     if (Test-Path $ChromeExtDst) { Remove-Item -Path $ChromeExtDst -Recurse -Force }
     Copy-Item -Path $ChromeExtSrc -Destination $ChromeExtDst -Recurse -Force
 }
@@ -177,9 +178,10 @@ if ($EnableStartup) {
     Write-Host "[install-user] Registered per-user interactive startup entry: HKCU\...\Run\AiAgentDeviceService = $StartupCommand"
 }
 
-
-# 5b. Optional per-user Native Messaging Host registration (Chrome / Edge / Brave — strictly HKCU)
-$NormalizedExtIds = @()
+# 5b. Automatic per-user Native Messaging Host registration (Chrome / Edge / Brave — strictly HKCU)
+# Always includes the pre-pinned Extension ID from chrome-extension/manifest.json so users never
+# have to copy-paste 32-char IDs or re-run install-user.ps1 manually.
+$NormalizedExtIds = @($DefaultChromeExtensionId)
 foreach ($rawEntry in $ChromeExtensionIds) {
     if ([string]::IsNullOrWhiteSpace($rawEntry)) { continue }
     foreach ($part in ($rawEntry -split ",")) {
@@ -196,8 +198,9 @@ $ChromeHostInstalledExe = Join-Path $BinDir "aiagent-chrome-host.exe"
 if ($NormalizedExtIds.Count -gt 0 -and (Test-Path $ChromeHostInstalledExe)) {
     $NmDir = Join-Path $InstallDir "native-messaging"
     New-Item -ItemType Directory -Force -Path $NmDir | Out-Null
-    $NmManifestPath = Join-Path $NmDir "dev.choko510.aiagent.chrome_bridge.json"
-    $NmArgs = @("--write-manifest", "--host-path", $ChromeHostInstalledExe, "--output", $NmManifestPath)
+    $NmHostAbs = [System.IO.Path]::GetFullPath($ChromeHostInstalledExe)
+    $NmManifestPath = [System.IO.Path]::GetFullPath((Join-Path $NmDir "dev.choko510.aiagent.chrome_bridge.json"))
+    $NmArgs = @("--write-manifest", "--host-path", $NmHostAbs, "--output", $NmManifestPath)
     foreach ($id in $NormalizedExtIds) {
         $NmArgs += @("--extension-id", $id)
     }
@@ -215,6 +218,7 @@ if ($NormalizedExtIds.Count -gt 0 -and (Test-Path $ChromeHostInstalledExe)) {
         Set-ItemProperty -Path $regKey -Name "(Default)" -Value $NmManifestPath
     }
     Write-Host "[install-user] Registered per-user Native Messaging Host (Chrome / Edge / Brave): $NmManifestPath"
+    Write-Host "[install-user] Browser extension folder (drag & drop onto chrome://extensions or edge://extensions): $ChromeExtDst"
 }
 
 # 6. Create per-user Start Menu shortcut if APPDATA is available
@@ -239,6 +243,11 @@ if (-not [string]::IsNullOrWhiteSpace($env:APPDATA)) {
 Write-Host "[install-user] Installation/upgrade complete. Existing user data in $DataDir preserved."
 Write-Host "[install-user] GUI binary   : $(Join-Path $BinDir 'aiagent.exe')"
 Write-Host "[install-user] Agent binary : $(Join-Path $BinDir 'aiagent-device.exe')"
+
+if ($OpenExtensionFolder -and (Test-Path $ChromeExtDst)) {
+    Write-Host "[install-user] Opening browser extension folder in Explorer..."
+    Start-Process -FilePath "explorer.exe" -ArgumentList @($ChromeExtDst)
+}
 
 if ($LaunchAfterInstall) {
     Write-Host "[install-user] Launching aiagent.exe..."

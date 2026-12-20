@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use aiagent_device_drivers::chrome_driver::{
     encode_native_message, read_native_message, ChromeBrowserKind, ChromeNativeHost,
-    ChromeNativePolicy, ChromeTabBinding, ChromeTypedOp, NATIVE_MESSAGING_HOST_NAME,
+    ChromeNativePolicy, ChromeTabBinding, ChromeTypedOp, DEFAULT_CHROME_EXTENSION_ID,
+    NATIVE_MESSAGING_HOST_NAME,
 };
 use aiagent_device_drivers::project_adb::PinnedBinary;
 use aiagent_device_service::chrome_bridge_host::list_live_chrome_sessions;
@@ -456,6 +457,21 @@ fn routes_concurrent_chrome_profiles_and_edge_without_collision_or_leakage() {
     assert_eq!(manifest_val["name"], NATIVE_MESSAGING_HOST_NAME);
     assert_eq!(manifest_val["type"], "stdio");
     assert_eq!(manifest_val["allowed_origins"].as_array().unwrap().len(), 2);
+
+    // 6b. Verify --write-manifest with no --extension-id defaults to pre-pinned DEFAULT_CHROME_EXTENSION_ID
+    let default_manifest_path = tmp.path().join("native_manifest_default.json");
+    let default_manifest_status = Command::new(&bin)
+        .args(["--write-manifest", "--output"])
+        .arg(&default_manifest_path)
+        .status()
+        .expect("run --write-manifest default");
+    assert!(default_manifest_status.success());
+    let default_manifest_val: Value =
+        serde_json::from_slice(&std::fs::read(&default_manifest_path).unwrap()).unwrap();
+    assert_eq!(
+        default_manifest_val["allowed_origins"],
+        json!([format!("chrome-extension://{DEFAULT_CHROME_EXTENSION_ID}/")])
+    );
 
     // Clean shutdown removes leases
     chrome_work.shutdown();

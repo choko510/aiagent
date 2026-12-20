@@ -19,7 +19,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use aiagent_device_drivers::chrome_driver::{encode_native_message, read_native_message};
+use aiagent_device_drivers::chrome_driver::{
+    encode_native_message, read_native_message, DEFAULT_CHROME_EXTENSION_ID,
+};
 use aiagent_device_service::chrome_bridge_host::{
     build_native_messaging_manifest, default_chrome_bridge_dir, detect_parent_browser_kind,
     invoke_via_bridge, list_live_chrome_sessions, parse_extension_id_from_arg,
@@ -111,7 +113,10 @@ fn main() -> ExitCode {
 
     // Utility subcommand: --write-manifest
     if args.iter().any(|a| a == "--write-manifest") {
-        let ext_ids = parse_repeated_flag(&args, "--extension-id");
+        let mut ext_ids = parse_repeated_flag(&args, "--extension-id");
+        if ext_ids.is_empty() {
+            ext_ids.push(DEFAULT_CHROME_EXTENSION_ID.to_owned());
+        }
         let output = match parse_flag_value(&args, "--output") {
             Some(p) => PathBuf::from(p),
             None => {

@@ -2,6 +2,7 @@
   "manifest_version": 3,
   "name": "AI Agent Scoped Browser Bridge",
   "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyexZvXCQc0JMv6Qp7cR1/xnwpGg1DDjeGYqnEUas4kT0UaB/60lFD8Q4l+dDUd/Q715dGsrZPG1/hUwoZdG7viMCuK0hdnKefOT1KBVMPos9MLVa8x3ypUnbjQ3bqt+JaQJhQft7OLmaFEE8blFKmGxyHGm63jiVGv0UjwXUWFtUHOClJOgWNbT5Ttq3C1ubJLH9mmkL6DIr1rO0lqdZtvppaBUptOXsh6gPRmYRftZYpG7GDrJHk9rcptq8gfbCINUrhHQoB9QQiQO5nob9Fxj+XRKIdalpEJ7R99hSVtGOp1ZtuHHOkvN6YXeMBQoYrrX2IbsxNQfZ29ESPB+JXQIDAQAB",
   "description": "Scoped, user-consented local browser bridge for AI Agent on Windows (Chrome / Edge / Brave). No cookies, no passwords, no arbitrary JS, no raw CDP.",
   "permissions": [
     "activeTab",

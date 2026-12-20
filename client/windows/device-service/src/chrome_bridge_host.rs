@@ -1268,7 +1268,7 @@ fn read_exact_overlapped(
     buf: &mut [u8],
     deadline: std::time::Instant,
 ) -> io::Result<()> {
-    use std::ptr::{null, null_mut};
+    use std::ptr::null;
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_IO_PENDING, WAIT_OBJECT_0};
     use windows_sys::Win32::Storage::FileSystem::ReadFile;
     use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};

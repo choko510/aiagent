@@ -2,6 +2,8 @@
 
 Windows 上のローカルブラウザ（Google Chrome / Microsoft Edge / Brave）の **ユーザーが明示的に許可したタブのみ** を、AI Agent が安全に観測・操作するための Manifest V3 拡張機能です。
 
+- **固定 Extension ID**: `inippngcnpjkcoceneolaammajgjidkb`（`manifest.json` の公開鍵 `key` により Chrome / Edge / Brave 共通で固定）
+
 ## セキュリティ境界
 - **最小権限**: `activeTab`, `tabs`, `scripting`, `storage`, `nativeMessaging`, `alarms` のみ使用（`cookies` / `debugger` / `<all_urls>` / `webRequest` は一切不使用）。
 - **タブ・オリジン・世代バインディング**: `(extensionId, profileId, tabId, origin, documentGeneration)` が完全一致した場合のみ操作を許可。別オリジンへの遷移やタブ終了時は自動で許可を失効します。
@@ -13,15 +15,14 @@ Chrome（仕事用 / 個人用）、Microsoft Edge、Brave を同時に起動し
 2. 各ブラウザが起動する `aiagent-chrome-host.exe` は個別のユーザー専用 Named Pipe とリースファイル（`%LOCALAPPDATA%\aiagent\chrome-bridges\`）を保持します。
 3. 接続中の一覧は `aiagent-chrome-host.exe --list-sessions` で確認できます。
 
-## セットアップ手順（Windows）
+## セットアップ手順（Windows・1 ステップ）
+`aiagent-windows-x86_64-setup.exe` または `.\install-user.ps1` を実行すると、Chrome / Edge / Brave 向けの Native Messaging Host が固定 Extension ID (`inippngcnpjkcoceneolaammajgjidkb`) で**自動登録**されます（コマンドでの ID 入力は不要です）。
+
 1. 対象ブラウザの拡張機能ページを開く:
    - Chrome: `chrome://extensions`
    - Edge: `edge://extensions`
    - Brave: `brave://extensions`
-2. 「デベロッパー モード」を有効にし、「パッケージ化されていない拡張機能を読み込む」からこの `chrome-extension` フォルダ（インストール後は `%LOCALAPPDATA%\aiagent\chrome-extension`）を選択します。
-   - **注意**: パッケージ化されていない拡張機能の ID は読み込み元フォルダのパスから導出されます。別のパスへ移動すると Extension ID が変わるため、インストール済みの `%LOCALAPPDATA%\aiagent\chrome-extension` から読み込むことを推奨します。
-3. 表示された 32 文字の **Extension ID** を控え、インストールスクリプトで Native Messaging Host を登録します（複数ブラウザで ID が異なる場合はカンマ区切りまたは配列で複数指定可能）:
-   ```powershell
-   .\install-user.ps1 -ChromeExtensionIds "<extension_id_1>,<extension_id_2>"
-   ```
-4. ブラウザ右上の拡張ポップアップを開き、AI に操作を許可したいタブで **「このタブを AI に許可」** をクリックします。
+2. 右上の「デベロッパー モード」を ON にし、`%LOCALAPPDATA%\aiagent\chrome-extension` フォルダをページへドラッグ＆ドロップ（または「パッケージ化されていない拡張機能を読み込む」で選択）します。
+3. ブラウザ右上の拡張ポップアップを開き、AI に操作を許可したいタブで **「このタブを AI に許可」** をクリックします。
+
+> **補足**: 独自の Extension ID を追加許可したい場合のみ `.\install-user.ps1 -ChromeExtensionIds "<custom_id>"` で追加指定できます（デフォルト固定 ID も自動で維持されます）。

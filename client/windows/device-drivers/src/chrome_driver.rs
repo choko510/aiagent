@@ -17,6 +17,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 pub const NATIVE_MESSAGING_HOST_NAME: &str = "dev.choko510.aiagent.chrome_bridge";
+pub const DEFAULT_CHROME_EXTENSION_ID: &str = "inippngcnpjkcoceneolaammajgjidkb";
 pub const MAX_NATIVE_MESSAGE_BYTES: usize = 64 * 1024;
 pub const MAX_SNAPSHOT_ELEMENTS: u16 = 200;
 pub const DEFAULT_SNAPSHOT_ELEMENTS: u16 = 80;

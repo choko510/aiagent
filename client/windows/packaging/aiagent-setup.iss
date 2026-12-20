@@ -2,6 +2,7 @@
 ; Aligned with client/windows/packaging/install-user.ps1 and uninstall-user.ps1:
 ;   - Strictly per-user, non-admin install under %LOCALAPPDATA%\aiagent (never HKLM / UAC)
 ;   - Binaries installed into {app}\bin, preserving {app}\data across upgrades
+;   - Auto-registers per-user Native Messaging Host (Chrome / Edge / Brave) for pre-pinned extension ID
 ;   - Gracefully stops running aiagent.exe, aiagent-device.exe, and aiagent-chrome-host.exe before upgrade/uninstall
 ;   - Cleans up HKCU Run & NativeMessagingHosts entries and optionally purges {app}\data on uninstall
 
@@ -54,6 +55,8 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 [CustomMessages]
 english.StartupTask=Start AI Agent Device Service automatically on sign-in (per-user)
 japanese.StartupTask=Windows サインイン時に AI Agent Device Service を自動起動する（現在のユーザーのみ）
+english.OpenExtFolder=Open browser extension folder (drag & drop onto chrome://extensions or edge://extensions)
+japanese.OpenExtFolder=ブラウザ拡張フォルダを開く（chrome://extensions 等へドラッグ＆ドロップで追加）
 english.PurgeDataPrompt=Do you also want to delete local user data (journal, enrollment, policy) in:%n%1%n%nSelect "No" to keep your data for future reinstalls.
 japanese.PurgeDataPrompt=ローカルのユーザーデータ（ジャーナル・登録情報・ポリシー）も削除しますか？%n%1%n%n再インストール時にデータを引き継ぐ場合は「いいえ」を選択してください。
 
@@ -64,6 +67,7 @@ Name: "startup"; Description: "{cm:StartupTask}"; GroupDescription: "{cm:Additio
 [Dirs]
 Name: "{app}\bin"
 Name: "{app}\data"
+Name: "{app}\native-messaging"
 
 [Files]
 Source: "{#StageDir}\aiagent.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
@@ -89,9 +93,14 @@ Name: "{autodesktop}\AI Agent"; Filename: "{app}\bin\aiagent.exe"; WorkingDir: "
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "AiAgentDeviceService"; ValueData: """{app}\bin\aiagent-device.exe"" --mode headless"; Tasks: startup; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\dev.choko510.aiagent.chrome_bridge"; ValueType: string; ValueName: ""; ValueData: "{app}\native-messaging\dev.choko510.aiagent.chrome_bridge.json"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Microsoft\Edge\NativeMessagingHosts\dev.choko510.aiagent.chrome_bridge"; ValueType: string; ValueName: ""; ValueData: "{app}\native-messaging\dev.choko510.aiagent.chrome_bridge.json"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\dev.choko510.aiagent.chrome_bridge"; ValueType: string; ValueName: ""; ValueData: "{app}\native-messaging\dev.choko510.aiagent.chrome_bridge.json"; Flags: uninsdeletekey
 
 [Run]
+Filename: "{app}\bin\aiagent-chrome-host.exe"; Parameters: "--write-manifest --host-path ""{app}\bin\aiagent-chrome-host.exe"" --output ""{app}\native-messaging\dev.choko510.aiagent.chrome_bridge.json"""; Flags: runhidden waituntilterminated
 Filename: "{app}\bin\aiagent.exe"; WorkingDir: "{app}\bin"; Description: "{cm:LaunchProgram,AI Agent}"; Flags: nowait postinstall skipifsilent
+Filename: "explorer.exe"; Parameters: """{app}\chrome-extension"""; Description: "{cm:OpenExtFolder}"; Flags: nowait postinstall skipifsilent unchecked
 
 [Code]
 procedure StopRunningProcesses();
