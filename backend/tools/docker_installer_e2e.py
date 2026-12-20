@@ -499,7 +499,7 @@ class UserFacingInstallerE2EHarness:
         env_proc = self._dc(
             "exec",
             "-T",
-            "api",
+            "app",
             "python",
             "-c",
             (
@@ -581,7 +581,7 @@ class UserFacingInstallerE2EHarness:
             "--no-deps",
             "--entrypoint",
             "python",
-            "migrate",
+            "app",
             "-m",
             "aiagent_core.admin",
             "tenant",
@@ -614,7 +614,7 @@ class UserFacingInstallerE2EHarness:
                     d_proc = self._dc(
                         "exec",
                         "-T",
-                        "api",
+                        "app",
                         "python",
                         "-c",
                         (
@@ -660,7 +660,7 @@ class UserFacingInstallerE2EHarness:
             "  return await cli.call('exec.run', {'grant': signed, 'argv': list(argv), 'cwdRelative': '.'})\n"
             "print(json.dumps(asyncio.run(run())))\n"
         )
-        sb_proc = self._dc("exec", "-T", "tool-gateway", "python", "-c", sb_script, timeout_s=60)
+        sb_proc = self._dc("exec", "-T", "app", "python", "-c", sb_script, timeout_s=60)
         if sb_proc.returncode != 0:
             raise RuntimeError(f"sandbox exec.run failed: {sb_proc.stderr.strip()}")
         sb_res = json.loads(sb_proc.stdout.strip().splitlines()[-1])
@@ -718,7 +718,7 @@ class UserFacingInstallerE2EHarness:
             dbg_proc = self._dc(
                 "exec",
                 "-T",
-                "tool-gateway",
+                "app",
                 "python",
                 "-c",
                 (

@@ -1317,7 +1317,7 @@ def main() -> int:
                 "AIAGENT_MIGRATE_DSN_FILE=/run/secrets/migrate_dsn",
                 "--entrypoint",
                 "python",
-                f"{args.image_prefix}/migrate:{args.tag}",
+                f"{args.image_prefix}/all:{args.tag}",
                 "-m",
                 "aiagent_core.admin",
                 "tenant",

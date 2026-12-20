@@ -618,7 +618,7 @@ class ProdComposeE2EHarness:
         if up_proc.returncode != 0:
             raise RuntimeError(f"docker compose up --no-start failed: {up_proc.stderr.strip()}")
 
-        expected_internal = ("db", "rpc", "sandbox-rpc", "web", "e2e-egress")
+        expected_internal = ("db", "rpc", "sandbox-rpc", "e2e-egress")
         net_report: dict[str, bool] = {}
         for short in expected_internal:
             net_name = f"{self.project}_{short}"
@@ -700,7 +700,7 @@ class ProdComposeE2EHarness:
             "--no-deps",
             "--entrypoint",
             "python",
-            "api",
+            "app",
             "-c",
             "from aiagent_core import config; config.require_isolation('api')",
             timeout_s=60,
@@ -834,7 +834,7 @@ class ProdComposeE2EHarness:
             "--no-deps",
             "--entrypoint",
             "python",
-            "api",
+            "app",
             "-c",
             "from aiagent_core import config; config.require_isolation('api'); print('ATTESTATION_OK')",
             timeout_s=60,
@@ -2058,7 +2058,7 @@ class ProdComposeE2EHarness:
                 "/tmp/e2e-world-requests.jsonl",  # noqa: S108
                 timeout_s=10,
             ).stdout.strip()
-            rt_logs = self._dc("logs", "--tail", "15", "runtime", timeout_s=10).stdout.strip()
+            rt_logs = self._dc("logs", "--tail", "15", "app", timeout_s=10).stdout.strip()
             raise RuntimeError(
                 f"running agent task {cancel_task_id} (run {cancel_run_id}) was NOT safely cancelled on revocation: "
                 f"status={cancelled_run_status!r}, audit={revocation_audit_code!r}, "
