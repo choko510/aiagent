@@ -1,7 +1,7 @@
 # aiagent
 
 Docker-First で動作する **セルフホスト型の汎用パーソナル AI エージェント基盤**です。  
-Python バックエンド（FastAPI / DeepAgents + LangGraph / PostgreSQL + pgvector）と、React を使わないクロスプラットフォーム Rust/WASM + Tauri v2 クライアント（Web・Windows・Android・iOS）で構成されています。
+Python バックエンド（FastAPI / DeepAgents + LangGraph / PostgreSQL + pgvector）と、React を使わないクロスプラットフォーム Rust/WASM + Tauri v2 クライアント（Web・Windows・macOS・Android・iOS）で構成されています。
 
 ## 主な機能
 
@@ -10,7 +10,7 @@ Python バックエンド（FastAPI / DeepAgents + LangGraph / PostgreSQL + pgve
 - **Web 調査・ブラウザ自動化**: HTTP fetch、SearXNG 連携検索、Playwright ブラウザ操作、ライブ閲覧（明示トグル・マスキング付き）と Human Takeover
 - **記憶・スキル・自動化**: PostgreSQL + pgvector ベースの長期記憶と削除トゥームストーン、イミュータブルなスキル管理（日本語文章支援 [`nihongo` v3.1.1](backend/packages/domain/src/aiagent_domain/skills/nihongo/SKILL.md) 同梱）、定期監視（Watch）・スケジュール管理・通知 Outbox
 - **外部連携・マルチモーダル・開発支援**: MCP アダプタ、X / Amazon / Keepa / ホテル / Telegram 等のコネクタ、文書・スライド・音声（Kanaria ASR）処理、自律コード開発・テスト支援
-- **Rust/WASM + Tauri v2 統合 UI & Windows ローカルデバイス連携**: Web・Windows・Android・iOS で共通の Rust/WASM UI（初期管理者セットアップ・パスワードログイン・テーマ切替対応）を提供し、Windows では専用 Local Device Agent を自動連携
+- **Rust/WASM + Tauri v2 統合 UI & Windows ローカルデバイス連携**: Web・Windows・macOS・Android・iOS で共通の Rust/WASM UI（初期管理者セットアップ・パスワードログイン・テーマ切替対応）を提供し、Windows では専用 Local Device Agent を自動連携
 
 ## アーキテクチャ概要
 
@@ -19,7 +19,7 @@ Python バックエンド（FastAPI / DeepAgents + LangGraph / PostgreSQL + pgve
 | **Backend** | Python 3.12+ (`uv` workspace, 20 パッケージ) | [`backend/`](backend/README.md) | FastAPI 公開 API、Agent Runtime、Model/Tool Gateway、Sentinel、Sandbox Supervisor、Browser、Memory、Skills、Automation、Connectors、Development |
 | **Contracts** | JSON Schema (正本) → Pydantic v2 / 型生成 | `contracts/` | 共有ドメインモデル (`contracts/domain/v1/`)・UI IR (`contracts/ui/v1/`) |
 | **Database** | PostgreSQL 16 + pgvector | `backend/migrations/` | 状態・イベント・Outbox・キュー・記憶・AI 接続・Web 認証・監査ログの永続化（`0001_initial` 〜 `0003_web_password_auth`, `APP_SCHEMA_VERSION = 3`） |
-| **Clients** | Rust 2024 (WASM + Tauri v2) | `client/` | 共通 Rust/WASM UI（7 クレート）＋ Tauri v2 アプリ（`client/tauri/`：Windows・Android・iOS）＋ Windows 専用 Local Device Agent（7 クレート：`client/windows/`） |
+| **Clients** | Rust 2024 (WASM + Tauri v2) | `client/` | 共通 Rust/WASM UI（7 クレート）＋ Tauri v2 アプリ（`client/tauri/`：Windows・macOS・Android・iOS）＋ Windows 専用 Local Device Agent（7 クレート：`client/windows/`） |
 | **Deployment** | Docker Compose / Ingress | [`deploy/`](deploy/README.md) | Docker-First 標準構成（`core-2g` / `standard-4g` / `expanded-8g` / `quickstart`）、Ingress テンプレート、Operator CLI (`aiagent-ops`) |
 
 詳細なコンポーネント境界・信頼境界は [docs/architecture.md](docs/architecture.md) を参照してください。
@@ -133,7 +133,7 @@ cargo test --workspace --exclude aiagent-device-drivers --exclude aiagent-device
 cargo clippy --target wasm32-unknown-unknown -p client-app-web -- -D warnings
 ```
 
-Web/WASM・Android APK・iOS IPA・Windows Tauri インストーラのビルドスクリプトは `client/scripts/` にあります。タグ (`v*`) プッシュまたは手動実行で `.github/workflows/release.yml` が GHCR Docker イメージと各クライアント成果物を一括ビルド・公開します。
+Web/WASM・Windows インストーラ・macOS DMG・Android APK・iOS IPA のビルドスクリプトは `client/scripts/` にあります。タグ (`v*`) プッシュまたは手動実行で `.github/workflows/release.yml` が GHCR Docker イメージと各クライアント成果物を一括ビルド・公開します。
 
 ## 保守管理ドキュメント
 
