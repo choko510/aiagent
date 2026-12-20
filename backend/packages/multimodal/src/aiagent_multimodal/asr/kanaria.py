@@ -697,6 +697,11 @@ class KanariaAsrProvider:
             )
         if enc_out.ndim == 3:
             enc_out = enc_out[0]
+        if enc_out.ndim < 2:
+            raise AsrError(
+                AsrErrorCode.INFERENCE_FAILED,
+                f"Encoder returned unexpected tensor rank {enc_out.ndim}",
+            )
 
         if len(outputs) >= 2:
             out_lens = np.asarray(outputs[1]).reshape(-1)
@@ -722,6 +727,11 @@ class KanariaAsrProvider:
             snap.joiner_input_names[1]: dec_out,
         }
         outputs = snap.joiner_session.run([snap.joiner_output_name], feed)
+        if not outputs:
+            raise AsrError(
+                AsrErrorCode.INFERENCE_FAILED,
+                "Joiner ONNX session returned empty outputs",
+            )
         logits = np.asarray(outputs[0], dtype=np.float32).reshape(-1)
         if logits.shape[0] != len(snap.tokens):
             raise AsrError(
