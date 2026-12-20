@@ -295,6 +295,9 @@ services:
       AIAGENT_BROWSER_STORAGE_KEYS_FILE: /run/secrets/browser_storage_keys
       AIAGENT_BROWSER_ALLOWED_WEB_HOSTS: ${AIAGENT_BROWSER_ALLOWED_WEB_HOSTS:-}
       AIAGENT_BROWSER_IDLE_TIMEOUT_S: ${AIAGENT_BROWSER_IDLE_TIMEOUT_S:-180}
+      AIAGENT_BROWSER_IDLE_GRACE_S: ${AIAGENT_BROWSER_IDLE_GRACE_S:-60}
+      AIAGENT_BROWSER_RECYCLE_AFTER_SESSIONS: ${AIAGENT_BROWSER_RECYCLE_AFTER_SESSIONS:-150}
+      AIAGENT_BROWSER_MAX_SESSIONS: ${AIAGENT_BROWSER_MAX_SESSIONS:-4}
       AIAGENT_SANDBOX_ENDPOINT: ${AIAGENT_SANDBOX_ENDPOINT:-tcp:cell:7000}
       AIAGENT_SANDBOX_RPC_KEY_FILE: /run/secrets/sandbox_rpc_key
       AIAGENT_SANDBOX_GRANT_KEY_FILE: /run/secrets/sandbox_grant_key
@@ -312,8 +315,9 @@ services:
       AIAGENT_SEARCH_TIMEOUT_SECONDS: ${AIAGENT_SEARCH_TIMEOUT_SECONDS:-15}
     volumes:
       - quickstart_secrets:/run/secrets:ro
+    shm_size: ${AIAGENT_BROWSER_SHM_SIZE:-256m}
     command: ["python", "-m", "aiagent_gateways.servers", "tool"]
-    deploy: {resources: {limits: {cpus: "0.75", memory: 512m, pids: 384}}}
+    deploy: {resources: {limits: {cpus: "0.75", memory: 1536m, pids: 384}}}
 
   sentinel:
     <<: *hardening

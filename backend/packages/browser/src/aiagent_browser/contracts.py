@@ -525,6 +525,8 @@ class BrowserNetworkPolicy:
     allow_http: bool = False
     allow_private_addrs: frozenset[str] = frozenset()
     allow_subresources: bool = False
+    block_heavy_resources: bool = False
+    blocked_resource_types: frozenset[str] = frozenset()
     max_download_bytes: int = 2 * 1024 * 1024
 
     def __post_init__(self) -> None:
@@ -532,6 +534,11 @@ class BrowserNetworkPolicy:
             raise ValueError("invalid js_policy")
         if not (1024 <= self.max_download_bytes <= 10 * 1024 * 1024):
             raise ValueError("invalid max_download_bytes")
+        if self.blocked_resource_types:
+            normalized = frozenset(
+                t.strip().lower() for t in self.blocked_resource_types if isinstance(t, str) and t.strip()
+            )
+            object.__setattr__(self, "blocked_resource_types", normalized)
 
     @staticmethod
     def _is_private_or_special_ip(host: str) -> bool:
