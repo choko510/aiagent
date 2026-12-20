@@ -679,7 +679,9 @@ fn handle_extension_message(state: &SharedHostState, msg: Value) {
                     "profileId": s.profile_id,
                 });
                 drop(s);
-                let _ = state.persist_lease();
+                if let Err(err) = state.persist_lease() {
+                    eprintln!("[aiagent-chrome-host] persist_lease failed on extension_hello: {err}");
+                }
                 let _ = state.write_to_extension(&reply);
             }
         }
@@ -689,7 +691,9 @@ fn handle_extension_message(state: &SharedHostState, msg: Value) {
                     s.profile_label = label.chars().take(64).collect();
                     s.updated_at_ms = now_ms();
                 }
-                let _ = state.persist_lease();
+                if let Err(err) = state.persist_lease() {
+                    eprintln!("[aiagent-chrome-host] persist_lease failed on profile_label_update: {err}");
+                }
                 let _ = state.write_to_extension(&json!({ "kind": "ack", "ok": true }));
             }
         }
@@ -698,7 +702,9 @@ fn handle_extension_message(state: &SharedHostState, msg: Value) {
                 s.allowed_tabs = parse_tabs_list(msg.get("allowedTabs"));
                 s.updated_at_ms = now_ms();
             }
-            let _ = state.persist_lease();
+            if let Err(err) = state.persist_lease() {
+                eprintln!("[aiagent-chrome-host] persist_lease failed on tabs_sync: {err}");
+            }
             let _ = state.write_to_extension(&json!({ "kind": "ack", "ok": true }));
         }
         "user_cancel" => {
@@ -707,14 +713,21 @@ fn handle_extension_message(state: &SharedHostState, msg: Value) {
                 s.updated_at_ms = now_ms();
             }
             state.cancel_all_pending("CHROME_USER_CANCELLED");
-            let _ = state.persist_lease();
+            if let Err(err) = state.persist_lease() {
+                std::thread::sleep(Duration::from_millis(25));
+                if let Err(retry_err) = state.persist_lease() {
+                    eprintln!("[aiagent-chrome-host] persist_lease failed on user_cancel (first={err}, retry={retry_err})");
+                }
+            }
             let _ = state.write_to_extension(&json!({ "kind": "ack", "ok": true }));
         }
         "heartbeat" => {
             if let Ok(mut s) = state.session.lock() {
                 s.updated_at_ms = now_ms();
             }
-            let _ = state.persist_lease();
+            if let Err(err) = state.persist_lease() {
+                eprintln!("[aiagent-chrome-host] persist_lease failed on heartbeat: {err}");
+            }
             let _ = state.write_to_extension(&json!({
                 "kind": "heartbeat_ack",
                 "ok": true,
