@@ -467,6 +467,8 @@ jobs:
         run: uv sync --frozen
       - uses: docker/setup-buildx-action@v3
       - name: Build & Entrypoint-Verify Images with ASR (--with-asr --verify-entrypoints)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG=ci AIAGENT_IMAGE_PREFIX=aiagent sh deploy/docker/build.sh --with-asr --verify-entrypoints
           docker images --format "table {{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Size}}" | grep "^aiagent/"
