@@ -238,7 +238,7 @@ PY
 
 get_running_image_info() {
   target_img="$1"
-  cid="$(docker compose -f "$COMPOSE_FILE" ps -q api 2>/dev/null | head -n 1 || true)"
+  cid="$(docker compose -f "$COMPOSE_FILE" ps -q app 2>/dev/null | head -n 1 || true)"
   cur_id=""
   if [ -n "$cid" ]; then
     cur_id="$(docker inspect --format '{{.Image}}' "$cid" 2>/dev/null || true)"
@@ -410,7 +410,7 @@ do_apply() {
 
   write_status_json "updating" "stop" "$tag" "$cur_id" "$new_dig" "" "アプリコンテナをグレースフル停止しています..." "$backup_file" "$req_id" || true
   TAG="$tag" AIAGENT_IMAGE="$target_img" docker compose -f "$COMPOSE_FILE" \
-    stop -t "$DRAIN_SECONDS" edge api runtime relay model-gateway tool-gateway sentinel cell 2>/dev/null || true
+    stop -t "$DRAIN_SECONDS" app sentinel cell 2>/dev/null || true
 
   write_status_json "updating" "migrate_and_start" "$tag" "$new_id" "$new_dig" "" "DB マイグレーションと新コンテナを起動しています..." "$backup_file" "$req_id" || true
   if ! TAG="$tag" AIAGENT_IMAGE="$target_img" docker compose -f "$COMPOSE_FILE" up -d --remove-orphans; then
@@ -437,7 +437,7 @@ do_apply() {
     if [ -n "$cur_id" ]; then
       AIAGENT_IMAGE="$cur_id" docker compose -f "$COMPOSE_FILE" up -d 2>/dev/null || true
     fi
-    write_status_json "failed" "readyz" "$tag" "$new_id" "$new_dig" "" "/readyz が ${READY_TIMEOUT} 秒以内に応答しませんでした。docker compose logs api migrate を確認してください。" "$backup_file" "$req_id" || true
+    write_status_json "failed" "readyz" "$tag" "$new_id" "$new_dig" "" "/readyz が ${READY_TIMEOUT} 秒以内に応答しませんでした。docker compose logs app sentinel を確認してください。" "$backup_file" "$req_id" || true
     return 1
   fi
 

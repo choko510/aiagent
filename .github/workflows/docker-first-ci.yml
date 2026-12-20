@@ -153,6 +153,7 @@ jobs:
         working-directory: deploy/compose
         run: |
           docker compose -f compose.yaml config --quiet
+          docker compose -f compose.quickstart.yaml config --quiet
           docker compose -f compose.yaml -f compose.core-2g.yaml config --quiet
           docker compose -f compose.yaml -f compose.standard-4g.yaml config --quiet
           docker compose -f compose.yaml -f compose.expanded-8g.yaml config --quiet
@@ -172,13 +173,13 @@ jobs:
           sh deploy/scripts/install.sh --profile standard-4g --dry-run
 
   docker-first-build-images:
-    name: Build & Entrypoint-Verify All 8 Images (Concurrent + GHA Cache)
+    name: Build & Entrypoint-Verify All 4 Images (Concurrent + GHA Cache)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
-      - name: Build All 8 Images Concurrently (api, runtime, gateways, sentinel, migrate, all, cell, device-gateway)
+      - name: Build All 4 Images Concurrently (all, sentinel, cell, device-gateway)
         uses: docker/bake-action@v6
         env:
           DOCKER_BUILD_SUMMARY: "false"
@@ -191,7 +192,7 @@ jobs:
           targets: all-images
           load: true
           push: false
-      - name: Verify All 8 Image Entrypoints & Sizes
+      - name: Verify All 4 Image Entrypoints & Sizes
         run: |
           set -eu
           docker images --format "table {{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Size}}" | grep "^aiagent/"
@@ -200,12 +201,8 @@ jobs:
             echo "[verify-entrypoint] aiagent/${svc}:ci"
             docker run --rm --network none --entrypoint python "aiagent/${svc}:ci" -c "$check_cmd"
           }
-          verify_entrypoint api      "import os, aiagent_api.app; assert not os.path.isdir('/opt/camoufox') and not os.path.isdir('/opt/pw-browsers'); assert os.path.isfile('/opt/aiagent/rust-web-dist/index.html') and os.path.isfile('/opt/aiagent/rust-web-dist/pkg/client_app_web_bg.wasm')"
-          verify_entrypoint runtime  "import shutil, aiagent_runtime.worker, aiagent_skills.self_improvement, aiagent_automation.campaign, importlib.util; assert importlib.util.find_spec('playwright') is None and shutil.which('tesseract') is None"
-          verify_entrypoint gateways "import os, aiagent_gateways.servers, playwright.async_api, camoucat.async_api; assert os.path.isdir('/opt/camoufox')"
-          verify_entrypoint sentinel "import aiagent_sentinel.main, importlib.util; assert importlib.util.find_spec('playwright') is None"
-          verify_entrypoint migrate  "import shutil, aiagent_core.migrate, aiagent_core.relay_main, aiagent_core.tcpforward, aiagent_memory.feedback_learning, aiagent_connectors.quota, importlib.util; assert importlib.util.find_spec('playwright') is None and shutil.which('tesseract') is None"
-          verify_entrypoint all      "import os, aiagent_api.app, aiagent_runtime.worker, aiagent_gateways.servers, aiagent_sentinel.main, playwright.async_api, camoucat.async_api; assert os.path.isdir('/opt/camoufox'); assert os.path.isfile('/opt/aiagent/rust-web-dist/index.html') and os.path.isfile('/opt/aiagent/rust-web-dist/pkg/client_app_web_bg.wasm')"
+          verify_entrypoint sentinel "import aiagent_sentinel.main, aiagent_core.tcpforward, importlib.util; assert importlib.util.find_spec('playwright') is None"
+          verify_entrypoint all      "import os, aiagent_core.app_supervisor, aiagent_core.migrate, aiagent_core.relay_main, aiagent_core.tcpforward, aiagent_api.app, aiagent_runtime.worker, aiagent_gateways.servers, aiagent_sentinel.main, aiagent_skills.self_improvement, aiagent_automation.campaign, aiagent_memory.feedback_learning, aiagent_connectors.quota, playwright.async_api, camoucat.async_api; assert os.path.isdir('/opt/camoufox'); assert os.path.isfile('/opt/aiagent/rust-web-dist/index.html') and os.path.isfile('/opt/aiagent/rust-web-dist/pkg/client_app_web_bg.wasm')"
           verify_entrypoint cell     "import os, aiagent_sandbox.supervisor, aiagent_sandbox.browser_debug_worker, playwright.async_api, importlib.util; assert importlib.util.find_spec('psycopg') is None and os.path.isdir('/opt/pw-browsers')"
           verify_entrypoint device-gateway "import os, importlib.resources, importlib.util, json, device_gateway.server, device_gateway.wss, nacl, websockets, psycopg, jsonschema; assert os.getuid() == 10001; assert importlib.util.find_spec('playwright') is None; files = importlib.resources.files('device_gateway.schemas'); assert json.loads((files / 'device-connection-v1.schema.json').read_text(encoding='utf-8')) and json.loads((files / 'device-pairing-v3.schema.json').read_text(encoding='utf-8'))"
           set +e
@@ -472,7 +469,7 @@ jobs:
         run: |
           TAG=ci AIAGENT_IMAGE_PREFIX=aiagent sh deploy/docker/build.sh --with-asr --verify-entrypoints
           docker images --format "table {{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Size}}" | grep "^aiagent/"
-          docker run --rm --network none --entrypoint python aiagent/api:ci -c \
+          docker run --rm --network none --entrypoint python aiagent/all:ci -c \
             "import importlib.util; assert importlib.util.find_spec('onnxruntime') is None, 'onnxruntime must not be installed in api image'"
       - name: Cache Kanaria INT8 & Silero VAD model weights
         uses: actions/cache@v4
@@ -538,7 +535,7 @@ jobs:
             sleep 2
           done
           [ "$(docker inspect -f '{{.State.Health.Status}}' asr-e2e-worker)" = "healthy" ]
-      - name: Run Direct Worker RPC Probe from aiagent/api:ci (Auth, Memory, Failover & Recovery)
+      - name: Run Direct Worker RPC Probe from aiagent/all:ci (Auth, Memory, Failover & Recovery)
         run: |
           run_api_probe() {
             phase="$1"
@@ -555,7 +552,7 @@ jobs:
               -e AIAGENT_ASR_OFFLINE_MODE=1 \
               -e AIAGENT_API_ASR_RPC_KEY_FILE=/run/secrets/api_asr_rpc_key \
               -e E2E_PHASE="$phase" \
-              --entrypoint python aiagent/api:ci - <<'PYEOF'
+              --entrypoint python aiagent/all:ci - <<'PYEOF'
           import asyncio
           import importlib.util
           import json
@@ -704,7 +701,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
-      - name: Verify linux/arm64 build for aiagent/migrate (push=false)
+      - name: Verify linux/arm64 build for aiagent-core base (push=false)
         run: |
           docker buildx build --platform linux/arm64 \
             -f deploy/docker/Dockerfile --target runtime-base \

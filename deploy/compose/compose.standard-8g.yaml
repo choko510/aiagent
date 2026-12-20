@@ -2,21 +2,9 @@
 # Usage:
 #   docker compose -f compose.yaml -f compose.standard-8g.yaml up -d
 services:
-  api:
-    environment:
-      AIAGENT_RESOURCE_PROFILE: standard-8g
-  relay:
-    environment:
-      AIAGENT_RESOURCE_PROFILE: standard-8g
-  runtime:
-    environment:
-      AIAGENT_RESOURCE_PROFILE: standard-8g
-  model-gateway:
-    environment:
-      AIAGENT_RESOURCE_PROFILE: standard-8g
-  tool-gateway:
-    environment:
-      AIAGENT_RESOURCE_PROFILE: standard-8g
   sentinel:
+    environment:
+      AIAGENT_RESOURCE_PROFILE: standard-8g
+  app:
     environment:
       AIAGENT_RESOURCE_PROFILE: standard-8g

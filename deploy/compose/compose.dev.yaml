@@ -5,40 +5,47 @@
 # Network separation (internal db/rpc networks, egress only via sentinel) is the same as production.
 #   docker compose -f compose.yaml -f compose.dev.yaml up -d
 services:
-  migrate:
+  sentinel:
     image: "aiagent/all:${TAG:-dev}"
+    networks: [db, rpc, egress, devsim]
+    volumes: !override ["./egress.dev.json:/run/aiagent/egress.json:ro"]
     environment: {AIAGENT_PROFILE: development}
-    volumes: ["memory_tombstones:/var/lib/aiagent/memory-tombstones"]
-  api:
+
+  app:
     image: "aiagent/all:${TAG:-dev}"
-    environment:
-      AIAGENT_PROFILE: development
-      AIAGENT_SEARCH_BACKEND: mock
-      AIAGENT_BROWSER_ALLOWED_WEB_HOSTS: portal
-      AIAGENT_WEB_FETCH_ALLOW_PRIVATE: "10.250.250.10"
-      AIAGENT_RUST_WEB_DIST_DIR: ${AIAGENT_RUST_WEB_DIST_DIR:-/opt/aiagent/rust-web-dist}
-    volumes:
-      - "memory_tombstones:/var/lib/aiagent/memory-tombstones"
-      - "privacy_storage:/var/lib/aiagent/privacy-storage"
-      - "${AIAGENT_RUST_WEB_DIST_HOST_DIR:-../../client/dist/rust-web}:/opt/aiagent/rust-web-dist:ro"
-  edge: {image: "aiagent/all:${TAG:-dev}"}
-  relay: {image: "aiagent/all:${TAG:-dev}", environment: {AIAGENT_PROFILE: development}, volumes: !reset []}
-  runtime:
-    image: "aiagent/all:${TAG:-dev}"
-    volumes: !override ["memory_tombstones:/var/lib/aiagent/memory-tombstones", "privacy_storage:/var/lib/aiagent/privacy-storage"]
-    environment: {AIAGENT_PROFILE: development, AIAGENT_MODEL: fake-gateway}
-    deploy: {replicas: 1}
-  model-gateway:
-    image: "aiagent/all:${TAG:-dev}"
-    volumes: ["memory_tombstones:/var/lib/aiagent/memory-tombstones:ro"]
-    secrets: [model_gateway_dsn, model_gateway_rpc_keys, context_artifact_keys, egress_model_token, memory_tombstone_hmac_key]
-    environment: {AIAGENT_PROFILE: development, AIAGENT_ANTHROPIC_API_KEY_FILE: ""}
-  tool-gateway:
-    image: "aiagent/all:${TAG:-dev}"
-    volumes: !reset []
     security_opt: !override ["no-new-privileges:true", "seccomp=unconfined", "apparmor=unconfined"]
+    secrets: !override
+      - migrate_dsn
+      - login_passwords
+      - api_dsn
+      - runtime_dsn
+      - checkpointer_dsn
+      - model_gateway_dsn
+      - tool_gateway_dsn
+      - relay_dsn
+      - model_gateway_rpc_keys
+      - api_model_rpc_key
+      - api_tool_rpc_key
+      - api_sentinel_rpc_key
+      - preview_capability_key
+      - preview_attestation_key
+      - github_binding_tokens
+      - context_artifact_keys
+      - browser_storage_keys
+      - notification_secret_keys
+      - memory_tombstone_hmac_key
+      - tool_gateway_rpc_keys
+      - runtime_model_rpc_key
+      - runtime_tool_rpc_key
+      - tool_sentinel_client_key
+      - sandbox_rpc_key
+      - sandbox_grant_key
+      - receiver_token
+      - egress_model_token
     environment:
       AIAGENT_PROFILE: development
+      AIAGENT_MODEL: fake-gateway
+      AIAGENT_ANTHROPIC_API_KEY_FILE: ""
       AIAGENT_SEARCH_BACKEND: mock
       AIAGENT_SANDBOX_ENDPOINT: tcp:cell:7000
       AIAGENT_MESSAGE_RECEIVER_URL: http://receiver:8099/messages
@@ -46,11 +53,13 @@ services:
       AIAGENT_BROWSER_ALLOWED_WEB_HOSTS: portal
       AIAGENT_BROWSER_ALLOW_HTTP_WEB: "1"
       AIAGENT_WEB_FETCH_ALLOW_PRIVATE: "10.250.250.10"
-  sentinel:
-    image: "aiagent/all:${TAG:-dev}"
-    networks: [db, rpc, egress, devsim]
-    volumes: !override ["./egress.dev.json:/run/aiagent/egress.json:ro"]
-    environment: {AIAGENT_PROFILE: development}
+      AIAGENT_RUST_WEB_DIST_DIR: ${AIAGENT_RUST_WEB_DIST_DIR:-/opt/aiagent/rust-web-dist}
+    volumes: !override
+      - "memory_tombstones:/var/lib/aiagent/memory-tombstones"
+      - "privacy_storage:/var/lib/aiagent/privacy-storage"
+      - "embedding_models:/var/lib/aiagent/embedding-models"
+      - "${AIAGENT_RUST_WEB_DIST_HOST_DIR:-../../client/dist/rust-web}:/opt/aiagent/rust-web-dist:ro"
+
   receiver:  # fake external world, reachable ONLY through sentinel (devsim network)
     image: "aiagent/all:${TAG:-dev}"
     networks:
@@ -63,6 +72,7 @@ services:
     volumes: ["../../backend/tests/mock_receiver.py:/opt/mock_receiver.py:ro"]
     environment: {MOCK_RECEIVER_HOST: 0.0.0.0}
     command: ["python", "/opt/mock_receiver.py", "8099", "/tmp/receiver.jsonl", "ok"]
+
   cell:  # development stand-in for the Untrusted Execution VM
     image: "aiagent/cell:${TAG:-dev}"
     cgroup: private
@@ -81,6 +91,7 @@ services:
       AIAGENT_SANDBOX_GRANT_KEY_FILE: /run/secrets/sandbox_grant_key
       AIAGENT_PREVIEW_CAPABILITY_KEY_FILE: /run/secrets/preview_capability_key
       AIAGENT_SANDBOX_LISTEN: tcp:0.0.0.0:7000
+
 networks:
   devsim:
     internal: true

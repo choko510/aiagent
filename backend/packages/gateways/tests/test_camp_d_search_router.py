@@ -589,7 +589,7 @@ def test_r4_compose_files_and_deployment_modes(monkeypatch: pytest.MonkeyPatch) 
 
     # SearXNG must NOT be a default mandatory service in compose.yaml (core-2g memory protection)
     assert "searxng" not in compose_main["services"]
-    tg_env = compose_main["services"]["tool-gateway"]["environment"]
+    tg_env = compose_main["services"]["app"]["environment"]
     for key in (
         "AIAGENT_SEARCH_BACKEND",
         "AIAGENT_SEARCH_URL",

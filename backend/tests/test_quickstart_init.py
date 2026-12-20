@@ -74,14 +74,16 @@ def test_compose_quickstart_yaml_valid_and_self_contained() -> None:
     assert "init" in services
     assert services["init"]["command"] == ["python", "-m", "aiagent_core.quickstart_init"]
     assert "secrets" not in data  # No host bind-mounted secrets required
-    for svc_name in ("migrate", "api", "edge", "relay", "runtime", "model-gateway", "tool-gateway", "sentinel", "cell"):
+    assert set(services.keys()) == {"init", "postgres", "sentinel", "app", "cell"}
+    for svc_name in ("sentinel", "app", "cell"):
         assert "ghcr.io/choko510/aiagent" in services[svc_name]["image"]
+    assert services["app"]["command"] == ["python", "-m", "aiagent_core.app_supervisor"]
     # Cell mounts only quickstart_cell_secrets (not quickstart_secrets)
     cell_vols = services["cell"]["volumes"]
     assert any("quickstart_cell_secrets:/run/secrets:ro" in v for v in cell_vols)
     assert not any("quickstart_secrets:" in v for v in cell_vols)
     # Default profile must not require host-side isolation attestation in zero-config quickstart
-    for svc_name in ("sentinel", "relay", "cell", "model-gateway", "api"):
+    for svc_name in ("sentinel", "app", "cell"):
         assert services[svc_name]["environment"]["AIAGENT_PROFILE"] == "${AIAGENT_PROFILE:-development}"
 
 
