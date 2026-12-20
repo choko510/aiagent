@@ -216,7 +216,7 @@ def test_browser_takeover_revisit_over_compose_network() -> None:
             == 200
         )
         st = wait(lambda s: s["state"] in ("SUCCEEDED", "FAILED", "WAITING_RECONCILIATION"))
-        assert st["state"] == "SUCCEEDED", st
+        assert st["state"] == "SUCCEEDED", f"state={st.get('state')} run={st.get('run')}"
         assert "done:compose-browser:ACTIVE:" in st["run"]["result"], st
         assert "SECRET_COMPOSE_PORTAL_OK" in st["run"]["result"], st
 
