@@ -11290,6 +11290,57 @@ pub mod wasm_net {
                     }
                 });
             }
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Get,
+                client_transport::routes::ROUTE_EMBEDDING_MODELS,
+                None,
+                None,
+                None,
+            ) && let Ok((status, Some(val))) = execute_api_json::<serde_json::Value>(&req).await
+                && (200..300).contains(&status)
+            {
+                let mut active_dl_ids: Vec<String> = Vec::new();
+                let mut poll_gen: u64 = 0;
+                with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch == epoch {
+                        apply_local_embedding_models_value(
+                            &mut c.state.workspace.local_embedding_models,
+                            &val,
+                        );
+                        active_dl_ids = c
+                            .state
+                            .workspace
+                            .local_embedding_models
+                            .models
+                            .iter()
+                            .filter(|m| {
+                                m.download_state == "downloading" || m.download_state == "verifying"
+                            })
+                            .map(|m| m.model_id.clone())
+                            .collect();
+                        if !active_dl_ids.is_empty() {
+                            c.state.workspace.local_embedding_models.poll_generation = c
+                                .state
+                                .workspace
+                                .local_embedding_models
+                                .poll_generation
+                                .saturating_add(1);
+                            poll_gen = c.state.workspace.local_embedding_models.poll_generation;
+                        }
+                    }
+                });
+                if !active_dl_ids.is_empty() {
+                    spawn_poll_local_embedding_downloads(
+                        origin.clone(),
+                        epoch,
+                        poll_gen,
+                        active_dl_ids,
+                        with_ctrl,
+                        patch_ui,
+                    );
+                }
+            }
             if is_admin {
                 if let Ok(req) = build_workspace_api_request(
                     &origin,
@@ -11537,6 +11588,445 @@ pub mod wasm_net {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_owned();
+    }
+
+    fn apply_local_embedding_models_value(
+        st: &mut client_core::LocalEmbeddingModelsState,
+        val: &serde_json::Value,
+    ) {
+        st.loaded = true;
+        if let Some(v) = val.get("canManage").and_then(|x| x.as_bool()) {
+            st.can_manage = v;
+        }
+        if let Some(v) = val.get("offlineMode").and_then(|x| x.as_bool()) {
+            st.offline_mode = v;
+        }
+        if let Some(v) = val.get("configuredProvider").and_then(|x| x.as_str()) {
+            st.configured_provider = v.to_owned();
+        }
+        if let Some(v) = val.get("configuredModel").and_then(|x| x.as_str()) {
+            st.configured_model = v.to_owned();
+        }
+        if let Some(v) = val.get("cacheDir").and_then(|x| x.as_str()) {
+            st.cache_dir = v.to_owned();
+        }
+        st.active_model_id = val
+            .get("activeModelId")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        st.explicit_model_dir_configured = val
+            .get("explicitModelDirConfigured")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
+        st.explicit_model_env_pinned = val
+            .get("explicitModelEnvPinned")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
+        if let Some(arr) = val.get("models").and_then(|x| x.as_array()) {
+            st.models = arr
+                .iter()
+                .filter_map(|item| {
+                    let mid = item.get("modelId")?.as_str()?.to_owned();
+                    Some(client_core::LocalEmbeddingModelEntry {
+                        model_id: mid,
+                        display_name: item
+                            .get("displayName")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                        description: item
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                        precision: item
+                            .get("precision")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                        dimensions: item.get("dimensions").and_then(|v| v.as_u64()).unwrap_or(0)
+                            as u32,
+                        license: item
+                            .get("license")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                        recommended_for: item
+                            .get("recommendedFor")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                        installed: item
+                            .get("installed")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                        is_active: item
+                            .get("isActive")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                        is_configured: item
+                            .get("isConfigured")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                        total_size_bytes: item
+                            .get("totalSizeBytes")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0),
+                        installed_size_bytes: item
+                            .get("installedSizeBytes")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0),
+                        download_state: item
+                            .get("downloadState")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("not_installed")
+                            .to_owned(),
+                        downloaded_bytes: item
+                            .get("downloadedBytes")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0),
+                        download_percent: item
+                            .get("downloadPercent")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0)
+                            .min(100) as u8,
+                        current_file: item
+                            .get("currentFile")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                        error: item
+                            .get("error")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                    })
+                })
+                .collect();
+        }
+    }
+
+    fn spawn_poll_local_embedding_downloads(
+        origin: String,
+        epoch: u64,
+        my_gen: u64,
+        tracked_ids: Vec<String>,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            // Poll download progress every 2 seconds (up to 10 minutes = 300 polls).
+            let mut consecutive_failures: u32 = 0;
+            for _ in 0..300u32 {
+                gloo_sleep_ms(2000).await;
+                let mut still_active = false;
+                with_ctrl(&mut |c| {
+                    still_active = c.state.session.scope.session_epoch == epoch
+                        && c.state.workspace.local_embedding_models.poll_generation == my_gen;
+                });
+                if !still_active {
+                    return;
+                }
+                let Ok(poll_req) = build_workspace_api_request(
+                    &origin,
+                    HttpMethod::Get,
+                    client_transport::routes::ROUTE_EMBEDDING_MODELS,
+                    None,
+                    None,
+                    None,
+                ) else {
+                    return;
+                };
+                match execute_api_json::<serde_json::Value>(&poll_req).await {
+                    Ok((status, Some(val))) if (200..300).contains(&status) => {
+                        consecutive_failures = 0;
+                    let mut done = false;
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch != epoch
+                            || c.state.workspace.local_embedding_models.poll_generation != my_gen
+                        {
+                            done = true;
+                            return;
+                        }
+                        apply_local_embedding_models_value(
+                            &mut c.state.workspace.local_embedding_models,
+                            &val,
+                        );
+                        let any_dl =
+                            c.state
+                                .workspace
+                                .local_embedding_models
+                                .models
+                                .iter()
+                                .any(|m| {
+                                    m.download_state == "downloading"
+                                        || m.download_state == "verifying"
+                                });
+                        if !any_dl {
+                            done = true;
+                            let mut failed_msgs: Vec<String> = Vec::new();
+                            let mut installed_ids: Vec<String> = Vec::new();
+                            for tid in &tracked_ids {
+                                if let Some(target) = c
+                                    .state
+                                    .workspace
+                                    .local_embedding_models
+                                    .models
+                                    .iter()
+                                    .find(|m| &m.model_id == tid)
+                                {
+                                    if !target.error.is_empty() {
+                                        failed_msgs.push(format!("{tid}: {}", target.error));
+                                    } else if target.installed {
+                                        installed_ids.push(tid.clone());
+                                    }
+                                }
+                            }
+                            if !failed_msgs.is_empty() {
+                                c.state.workspace.local_embedding_models.feedback =
+                                    Some(format!("ダウンロード失敗: {}", failed_msgs.join(" / ")));
+                                c.state.workspace.local_embedding_models.feedback_is_error = true;
+                            } else if !installed_ids.is_empty() {
+                                c.state.workspace.local_embedding_models.feedback = Some(format!(
+                                    "{} の導入が完了しました。",
+                                    installed_ids.join(", ")
+                                ));
+                                c.state.workspace.local_embedding_models.feedback_is_error = false;
+                            }
+                        }
+                    });
+                    patch_ui();
+                    if done {
+                        return;
+                    }
+                    }
+                    Ok((status, _)) if status == 401 || status == 403 => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch
+                                && c.state.workspace.local_embedding_models.poll_generation == my_gen
+                            {
+                                c.state.workspace.local_embedding_models.feedback =
+                                    Some("認証エラーのため進捗確認を停止しました。再ログインしてください。".to_string());
+                                c.state.workspace.local_embedding_models.feedback_is_error = true;
+                            }
+                        });
+                        patch_ui();
+                        return;
+                    }
+                    _ => {
+                        consecutive_failures = consecutive_failures.saturating_add(1);
+                        if consecutive_failures >= 5 {
+                            with_ctrl(&mut |c| {
+                                if c.state.session.scope.session_epoch == epoch
+                                    && c.state.workspace.local_embedding_models.poll_generation == my_gen
+                                {
+                                    c.state.workspace.local_embedding_models.feedback =
+                                        Some("進捗の取得に連続して失敗したため監視を停止しました。「再読み込み」で状態を確認してください。".to_string());
+                                    c.state.workspace.local_embedding_models.feedback_is_error = true;
+                                }
+                            });
+                            patch_ui();
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn spawn_local_embedding_model_action(
+        action: String,
+        model_id: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut csrf: Option<String> = None;
+            let mut epoch: u64 = 0;
+            let mut my_gen: u64 = 0;
+            let mut already_busy = false;
+            with_ctrl(&mut |c| {
+                if action != "refresh" && c.state.workspace.local_embedding_models.busy {
+                    already_busy = true;
+                    return;
+                }
+                epoch = c.state.session.scope.session_epoch;
+                csrf = c
+                    .state
+                    .session
+                    .csrf_token
+                    .as_ref()
+                    .map(|s| s.expose().to_owned());
+                c.state.workspace.local_embedding_models.poll_generation = c
+                    .state
+                    .workspace
+                    .local_embedding_models
+                    .poll_generation
+                    .saturating_add(1);
+                my_gen = c.state.workspace.local_embedding_models.poll_generation;
+                c.state.workspace.local_embedding_models.busy = true;
+                c.state.workspace.local_embedding_models.feedback = None;
+                c.state.workspace.local_embedding_models.feedback_is_error = false;
+            });
+            if already_busy {
+                return;
+            }
+            patch_ui();
+
+            let (method, route, body_opt) = match action.as_str() {
+                "download" => (
+                    HttpMethod::Post,
+                    client_transport::routes::embedding_model_download(&model_id),
+                    Some("{}".to_owned()),
+                ),
+                "activate" => (
+                    HttpMethod::Post,
+                    client_transport::routes::embedding_model_activate(&model_id),
+                    Some("{}".to_owned()),
+                ),
+                "delete" => (
+                    HttpMethod::Delete,
+                    client_transport::routes::embedding_model_item(&model_id),
+                    None,
+                ),
+                _ => (
+                    HttpMethod::Get,
+                    client_transport::routes::ROUTE_EMBEDDING_MODELS.to_owned(),
+                    None,
+                ),
+            };
+            let csrf_opt = if matches!(method, HttpMethod::Get) {
+                None
+            } else {
+                csrf.as_deref()
+            };
+            let req = match build_workspace_api_request(
+                &origin, method, &route, csrf_opt, None, body_opt,
+            ) {
+                Ok(r) => r,
+                Err(e) => {
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            c.state.workspace.local_embedding_models.feedback =
+                                Some(format!("リクエスト構築エラー: {e}"));
+                            c.state.workspace.local_embedding_models.feedback_is_error = true;
+                            c.state.workspace.local_embedding_models.busy = false;
+                        }
+                    });
+                    patch_ui();
+                    return;
+                }
+            };
+
+            let mut tracked_ids: Vec<String> = Vec::new();
+            let mut should_poll = false;
+            match execute_api_text(&req).await {
+                Ok((status, body)) if (200..300).contains(&status) => {
+                    match serde_json::from_str::<serde_json::Value>(&body) {
+                        Ok(val) => {
+                            with_ctrl(&mut |c| {
+                                if c.state.session.scope.session_epoch == epoch {
+                                    apply_local_embedding_models_value(
+                                        &mut c.state.workspace.local_embedding_models,
+                                        &val,
+                                    );
+                                    tracked_ids = c
+                                        .state
+                                        .workspace
+                                        .local_embedding_models
+                                        .models
+                                        .iter()
+                                        .filter(|m| {
+                                            m.download_state == "downloading"
+                                                || m.download_state == "verifying"
+                                        })
+                                        .map(|m| m.model_id.clone())
+                                        .collect();
+                                    if action == "download"
+                                        && status == 202
+                                        && !model_id.is_empty()
+                                        && !tracked_ids.iter().any(|id| id == &model_id)
+                                    {
+                                        tracked_ids.push(model_id.clone());
+                                    }
+                                    should_poll = !tracked_ids.is_empty() || status == 202;
+                                    c.state.workspace.local_embedding_models.busy = false;
+                                    c.state.workspace.local_embedding_models.feedback = match action
+                                        .as_str()
+                                    {
+                                        "download" if should_poll => Some(format!(
+                                            "{model_id} のダウンロードを開始しました…"
+                                        )),
+                                        "download" => Some(format!("{model_id} は導入済みです。")),
+                                        "activate" => {
+                                            Some(format!("{model_id} を有効モデルに設定しました。"))
+                                        }
+                                        "delete" => Some(format!(
+                                            "{model_id} をキャッシュから削除しました。"
+                                        )),
+                                        _ => None,
+                                    };
+                                    c.state.workspace.local_embedding_models.feedback_is_error =
+                                        false;
+                                }
+                            });
+                        }
+                        Err(e) => {
+                            with_ctrl(&mut |c| {
+                                if c.state.session.scope.session_epoch == epoch {
+                                    c.state.workspace.local_embedding_models.feedback =
+                                        Some(format!("レスポンス解析エラー: {e}"));
+                                    c.state.workspace.local_embedding_models.feedback_is_error =
+                                        true;
+                                    c.state.workspace.local_embedding_models.busy = false;
+                                }
+                            });
+                        }
+                    }
+                    patch_ui();
+                }
+                Ok((status, body)) => {
+                    let detail = extract_api_error_detail(status, &body);
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            c.state.workspace.local_embedding_models.feedback =
+                                Some(format!("操作に失敗しました: {detail}"));
+                            c.state.workspace.local_embedding_models.feedback_is_error = true;
+                            c.state.workspace.local_embedding_models.busy = false;
+                        }
+                    });
+                    patch_ui();
+                    return;
+                }
+                Err(e) => {
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            c.state.workspace.local_embedding_models.feedback =
+                                Some(format!("通信エラー: {e}"));
+                            c.state.workspace.local_embedding_models.feedback_is_error = true;
+                            c.state.workspace.local_embedding_models.busy = false;
+                        }
+                    });
+                    patch_ui();
+                    return;
+                }
+            }
+
+            if should_poll {
+                spawn_poll_local_embedding_downloads(
+                    origin,
+                    epoch,
+                    my_gen,
+                    tracked_ids,
+                    with_ctrl,
+                    patch_ui,
+                );
+            }
+        });
     }
 
     pub fn spawn_system_update_action(
@@ -21176,9 +21666,11 @@ pub mod wasm_net {
             let clean_proposal_id = clean_proposal_id.to_owned();
             let mut csrf = None;
             let mut epoch = 0u64;
+            let mut initial_section = PrimarySection::Home;
             with_ctrl(&mut |c| {
                 csrf = c.csrf_token_str().map(str::to_owned);
                 epoch = c.state.session.scope.session_epoch;
+                initial_section = c.state.navigation.section.clone();
             });
             let logical_id = format!("ws:accept_space_proposal:{clean_proposal_id}");
             let payload_src = format!("accept_space_proposal:{clean_proposal_id}");
@@ -21240,7 +21732,9 @@ pub mod wasm_net {
                             let eff = {
                                 let mut out = Vec::new();
                                 with_ctrl(&mut |c| {
-                                    if c.state.session.scope.matches_session_epoch(epoch) {
+                                    if c.state.session.scope.matches_session_epoch(epoch)
+                                        && c.state.navigation.section == initial_section
+                                    {
                                         out = c.dispatch(Action::SelectSpace {
                                             space_id: sid.clone(),
                                         });
@@ -21249,7 +21743,9 @@ pub mod wasm_net {
                                 out
                             };
                             patch_ui();
-                            spawn_execute_effects(eff, with_ctrl, patch_ui);
+                            if !eff.is_empty() {
+                                spawn_execute_effects(eff, with_ctrl, patch_ui);
+                            }
                         } else {
                             patch_ui();
                         }

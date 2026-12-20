@@ -387,10 +387,9 @@ pub fn render_settings_tab_html_with_privacy(
             "<div class=\"v8-settings-card\">{}</div>",
             crate::workspace::ai_connections::render_ai_connections_section_html(ws)
         ),
-        SettingsSectionId::AiModels => format!(
-            "<div class=\"v8-settings-card\">{}</div>",
+        SettingsSectionId::AiModels => {
             crate::workspace::ai_connections::render_ai_models_section_html(ws)
-        ),
+        }
         SettingsSectionId::Privacy => format!(
             "<div class=\"v8-settings-card\">{}</div>",
             render_privacy_settings_section_html(privacy_vm)

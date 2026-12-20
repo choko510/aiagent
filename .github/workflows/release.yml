@@ -142,6 +142,56 @@ jobs:
             dist/aiagent-windows-${{ matrix.arch }}-${{ needs.meta.outputs.tag }}-portable.zip
             dist/aiagent-windows-${{ matrix.arch }}-${{ needs.meta.outputs.tag }}-setup.exe
 
+  build-macos:
+    needs: meta
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: arm64
+          - target: x86_64-apple-darwin
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }},wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos-${{ matrix.arch }}
+          workspaces: |
+            client
+            client/tauri
+      - name: Cache wasm-bindgen-cli 0.2.130
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/wasm-bindgen-0.2.130
+          key: wasm-bindgen-0.2.130-${{ runner.os }}-${{ runner.arch }}
+      - name: Cache cargo-tauri v2 (>=2.11)
+        id: cargo-tauri-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri
+          key: cargo-tauri-v2.11-${{ runner.os }}-${{ runner.arch }}
+      - name: Install cargo-tauri v2 (>=2.11) & cmake
+        run: |
+          command -v cargo-tauri >/dev/null 2>&1 || cargo install --locked tauri-cli --version ^2.11
+          command -v cmake >/dev/null 2>&1 || brew install cmake
+      - name: Build Unified Tauri v2 macOS DMG (${{ matrix.arch }})
+        run: |
+          mkdir -p dist
+          bash client/scripts/build-macos-dmg.sh \
+            --target "${{ matrix.target }}" \
+            --version "${{ needs.meta.outputs.version_name }}" \
+            --out "${PWD}/dist/aiagent-macos-${{ matrix.arch }}-${{ needs.meta.outputs.tag }}.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: dist/aiagent-macos-${{ matrix.arch }}-${{ needs.meta.outputs.tag }}.dmg
+
   build-web-wasm:
     needs: meta
     runs-on: ubuntu-latest
@@ -327,7 +377,7 @@ jobs:
           path: dist/aiagent-selfhost-deploy-${{ needs.meta.outputs.tag }}.tar.gz
 
   publish-release:
-    needs: [meta, build-windows, build-web-wasm, build-android, build-ios, publish-docker]
+    needs: [meta, build-windows, build-macos, build-web-wasm, build-android, build-ios, publish-docker]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -351,6 +401,7 @@ jobs:
           subject-path: |
             release-assets/*.zip
             release-assets/*.exe
+            release-assets/*.dmg
             release-assets/*.apk
             release-assets/*.ipa
             release-assets/*.tar.gz
@@ -381,9 +432,10 @@ jobs:
 
           ### Notes
           - **Windows**: Both per-user installer (\`*-setup.exe\`, supports in-place upgrades and clean uninstall) and portable archive (\`*-portable.zip\`) are provided for \`x86_64\` and \`arm64\`.
+          - **macOS (\`.dmg\`)**: Ad-hoc signed builds for Apple Silicon (\`arm64\`) and Intel (\`x86_64\`), macOS 11+. Because they are not notarized, open via right-click -> Open or run \`xattr -cr /Applications/aiagent-md.app\` on first launch.
           - **iOS (\`.ipa\`)**: Unsigned build for self-signing / sideloading (e.g. LiveContainer, AltStore, SideStore).
           - **Android (\`.apk\`)**: Signed Release APK.
-          - Verify checksums with \`SHA256SUMS.txt\` or build provenance with \`gh attestation verify <file> --repo choko510/aiagent-md\`.
+          - Verify checksums with \`SHA256SUMS.txt\` or build provenance with \`gh attestation verify <file> --repo choko510/aiagent\`.
 
           <details>
           <summary>Commits (${RANGE_LABEL})</summary>

@@ -1134,14 +1134,22 @@ def load_embedding_providers_from_env() -> dict[str, Any]:
     emb: dict[str, Any] = {}
     if config.profile() != "production":
         emb["fake"] = FakeEmbeddingProvider(dimensions=cfg_dims)
-    model_dir = os.environ.get("AIAGENT_MEMORY_EMBEDDING_MODEL_DIR", "").strip()
     if provider_name == "local":
         from pathlib import Path
 
+        from .local_embedding_manager import EmbeddingModelManagerError, resolve_local_embedding_model_dir
         from .providers import ProviderError
 
+        try:
+            model_dir, _ = resolve_local_embedding_model_dir()
+        except EmbeddingModelManagerError as exc:
+            log.warning("local embedding provider not wired: %s", exc.code)
+            model_dir = ""
         if not model_dir:
-            log.warning("local embedding provider not wired: AIAGENT_MEMORY_EMBEDDING_MODEL_DIR is unset")
+            log.warning(
+                "local embedding provider not wired: no local model installed "
+                "(download via Settings -> AI Models UI or set AIAGENT_MEMORY_EMBEDDING_MODEL_DIR)"
+            )
         elif not Path(model_dir).expanduser().is_dir():
             log.warning("local embedding provider not wired: EMBEDDING_MODEL_DIR_MISSING")
         else:

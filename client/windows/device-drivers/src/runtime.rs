@@ -904,7 +904,7 @@ impl RealDriverContext {
         if matches!(
             dispatch.intent.operation,
             DriverOperation::ChromeInspect | DriverOperation::ChromeTabInspect
-        ) && !matches!(op, ChromeTypedOp::Read { .. })
+        ) && !op.is_read_only()
         {
             return Err(GateError::ScopeMismatch(
                 "TYPED_OPERATION_AUTHORITY_MISMATCH: read-only Chrome op cannot invoke write ChromeTypedOp",

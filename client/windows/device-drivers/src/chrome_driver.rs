@@ -1,7 +1,7 @@
-//! Chrome Native Messaging local adapter.
+//! Chrome / Edge / Brave Native Messaging local adapter.
 //!
 //! Restricted to explicitly allowlisted extension IDs and origin/tab/profile/generation
-//! tuples, typed read/click/type operations only, 4-byte LE Native Messaging framing
+//! tuples, typed read/observe/interact operations only, 4-byte LE Native Messaging framing
 //! (`<= 64 KiB`), and strict rejection of cookies, saved passwords, arbitrary JS,
 //! raw CDP commands, or raw proxies.
 
@@ -12,10 +12,107 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+pub const NATIVE_MESSAGING_HOST_NAME: &str = "dev.choko510.aiagent.chrome_bridge";
+pub const DEFAULT_CHROME_EXTENSION_ID: &str = "inippngcnpjkcoceneolaammajgjidkb";
 pub const MAX_NATIVE_MESSAGE_BYTES: usize = 64 * 1024;
+pub const MAX_SNAPSHOT_ELEMENTS: u16 = 200;
+pub const DEFAULT_SNAPSHOT_ELEMENTS: u16 = 80;
+pub const MAX_QUERY_ELEMENTS: u16 = 100;
+pub const DEFAULT_QUERY_ELEMENTS: u16 = 25;
+pub const MIN_WAIT_TIMEOUT_MS: u32 = 100;
+pub const MAX_WAIT_TIMEOUT_MS: u32 = 7_000;
+pub const DEFAULT_WAIT_TIMEOUT_MS: u32 = 3_000;
+pub const MAX_SELECTOR_LEN: usize = 512;
+pub const MAX_SCROLL_DELTA: i32 = 50_000;
+
+pub const ALLOWED_PRESS_KEYS: &[&str] = &[
+    "Enter",
+    "Tab",
+    "Escape",
+    "Space",
+    "Backspace",
+    "Delete",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ChromeBrowserKind {
+    Chrome,
+    Edge,
+    Brave,
+    Chromium,
+    #[default]
+    Unknown,
+}
+
+impl ChromeBrowserKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Chrome => "chrome",
+            Self::Edge => "edge",
+            Self::Brave => "brave",
+            Self::Chromium => "chromium",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn from_exe_name(exe: &str) -> Self {
+        let lower = exe
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(exe)
+            .trim()
+            .to_ascii_lowercase();
+        match lower.as_str() {
+            "chrome.exe" | "chrome" | "google-chrome" => Self::Chrome,
+            "msedge.exe" | "msedge" | "microsoft-edge" => Self::Edge,
+            "brave.exe" | "brave" | "brave-browser" => Self::Brave,
+            "chromium.exe" | "chromium" | "vivaldi.exe" | "opera.exe" => Self::Chromium,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChromeBridgeTab {
+    pub tab_id: String,
+    pub origin: String,
+    pub document_generation: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChromeBridgeSession {
+    pub instance_id: String,
+    pub pid: u32,
+    pub browser: ChromeBrowserKind,
+    pub extension_id: String,
+    pub profile_id: String,
+    #[serde(default)]
+    pub profile_label: String,
+    pub endpoint: String,
+    #[serde(default)]
+    pub allowed_tabs: Vec<ChromeBridgeTab>,
+    pub started_at_ms: u64,
+    pub updated_at_ms: u64,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChromeDriverError {
@@ -23,6 +120,7 @@ pub enum ChromeDriverError {
     OriginOrTabNotPermitted,
     UserCancelled,
     ForbiddenCapability(&'static str),
+    InvalidOperation(&'static str),
     MessageTooLarge,
     InvalidFrame,
     Cancelled(&'static str),
@@ -41,8 +139,9 @@ impl std::fmt::Display for ChromeDriverError {
         match self {
             Self::ExtensionNotAllowlisted => write!(f, "CHROME_EXTENSION_NOT_ALLOWLISTED"),
             Self::OriginOrTabNotPermitted => write!(f, "CHROME_ORIGIN_OR_TAB_NOT_PERMITTED"),
-            Self::UserCancelled => write!(f, "CHROME_USER_CANCELLED_NO_AUTO_RECONNECT"),
+            Self::UserCancelled => write!(f, "CHROME_USER_CANCELLED"),
             Self::ForbiddenCapability(c) => write!(f, "CHROME_FORBIDDEN_CAPABILITY: {c}"),
+            Self::InvalidOperation(c) => write!(f, "CHROME_INVALID_OPERATION: {c}"),
             Self::MessageTooLarge => write!(f, "CHROME_NATIVE_MSG_TOO_LARGE"),
             Self::InvalidFrame => write!(f, "CHROME_NATIVE_MSG_INVALID_FRAME"),
             Self::Cancelled(c) | Self::EffectUnknown(c) => write!(f, "{c}"),
@@ -110,9 +209,89 @@ impl ChromeNativePolicy {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ChromeTypedOp {
-    Read { selector: String },
-    Click { selector: String },
-    Type { selector: String, text: String },
+    Read {
+        selector: String,
+    },
+    Snapshot {
+        #[serde(default, rename = "maxElements")]
+        max_elements: Option<u16>,
+        #[serde(default, rename = "includeText")]
+        include_text: Option<bool>,
+    },
+    QueryElements {
+        selector: String,
+        #[serde(default)]
+        limit: Option<u16>,
+    },
+    GetPageState,
+    WaitForSelector {
+        selector: String,
+        #[serde(default, rename = "timeoutMs")]
+        timeout_ms: Option<u32>,
+        #[serde(default)]
+        visible: Option<bool>,
+    },
+    Click {
+        selector: String,
+    },
+    Type {
+        selector: String,
+        text: String,
+        #[serde(default, rename = "clearFirst")]
+        clear_first: bool,
+    },
+    SelectOption {
+        selector: String,
+        #[serde(default)]
+        value: Option<String>,
+        #[serde(default)]
+        label: Option<String>,
+    },
+    Scroll {
+        #[serde(default)]
+        selector: Option<String>,
+        #[serde(default, rename = "deltaX")]
+        delta_x: i32,
+        #[serde(default, rename = "deltaY")]
+        delta_y: i32,
+    },
+    PressKey {
+        #[serde(default)]
+        selector: Option<String>,
+        key: String,
+    },
+    Navigate {
+        url: String,
+    },
+}
+
+impl ChromeTypedOp {
+    pub fn is_read_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Read { .. }
+                | Self::Snapshot { .. }
+                | Self::QueryElements { .. }
+                | Self::GetPageState
+                | Self::WaitForSelector { .. }
+        )
+    }
+
+    pub fn op_name(&self) -> &'static str {
+        match self {
+            Self::Read { .. } => "read",
+            Self::Snapshot { .. } => "snapshot",
+            Self::QueryElements { .. } => "query_elements",
+            Self::GetPageState => "get_page_state",
+            Self::WaitForSelector { .. } => "wait_for_selector",
+            Self::Click { .. } => "click",
+            Self::Type { .. } => "type",
+            Self::SelectOption { .. } => "select_option",
+            Self::Scroll { .. } => "scroll",
+            Self::PressKey { .. } => "press_key",
+            Self::Navigate { .. } => "navigate",
+        }
+    }
 }
 
 pub fn valid_chrome_extension_id(ext_id: &str) -> bool {
@@ -136,6 +315,41 @@ pub fn valid_http_origin(origin: &str) -> bool {
         && url.origin().ascii_serialization() == origin
 }
 
+fn validate_selector(selector: &str) -> Result<(), ChromeDriverError> {
+    let trimmed = selector.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_SELECTOR_LEN {
+        return Err(ChromeDriverError::InvalidOperation("INVALID_SELECTOR"));
+    }
+    Ok(())
+}
+
+/// Strictly fences `Navigate` to the exact `binding.origin` of the permitted tab,
+/// preventing cross-origin escapes even when other origins exist in `policy.allowed_origins`.
+fn validate_navigation_url(
+    raw_url: &str,
+    binding: &ChromeTabBinding,
+) -> Result<String, ChromeDriverError> {
+    if raw_url.is_empty() || raw_url.len() > 2048 || raw_url.chars().any(char::is_control) {
+        return Err(ChromeDriverError::InvalidOperation("INVALID_NAVIGATE_URL"));
+    }
+    let parsed = url::Url::parse(raw_url)
+        .map_err(|_| ChromeDriverError::InvalidOperation("INVALID_NAVIGATE_URL"))?;
+    if !matches!(parsed.scheme(), "https" | "http")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(ChromeDriverError::InvalidOperation(
+            "DISALLOWED_NAVIGATE_SCHEME_OR_CREDENTIALS",
+        ));
+    }
+    let origin = parsed.origin().ascii_serialization();
+    if origin != binding.origin {
+        return Err(ChromeDriverError::OriginOrTabNotPermitted);
+    }
+    Ok(parsed.to_string())
+}
+
 const FORBIDDEN_MARKERS: &[&str] = &[
     "document.cookie",
     "chrome.cookies",
@@ -156,18 +370,40 @@ const FORBIDDEN_MARKERS: &[&str] = &[
     "cdp_proxy",
 ];
 
-fn contains_forbidden_marker(text: &str) -> Option<&'static str> {
+/// Response-value markers exclude generic English prose words (`password`, `function(`)
+/// so normal web pages (e.g., "Forgot password?") do not break read/snapshot responses,
+/// while still scrubbing dangerous capability/cookie/storage/CDP payloads and blocking
+/// `password` in JSON field names.
+const FORBIDDEN_RESPONSE_VALUE_MARKERS: &[&str] = &[
+    "document.cookie",
+    "chrome.cookies",
+    "storagestate",
+    "localstorage",
+    "sessionstorage",
+    "savedpassword",
+    "runtime.evaluate",
+    "page.addscripttoevaluate",
+    "debugger.",
+    "network.getcookies",
+    "executescript",
+    "javascript:",
+    "eval(",
+    "raw_cdp",
+    "cdp_proxy",
+];
+
+fn contains_marker(text: &str, markers: &[&'static str]) -> Option<&'static str> {
     let lower = text.to_ascii_lowercase();
-    FORBIDDEN_MARKERS
+    markers
         .iter()
         .copied()
         .find(|marker| lower.contains(marker))
 }
 
-fn validate_value_safe(val: &Value) -> Result<(), ChromeDriverError> {
+pub fn validate_value_safe(val: &Value) -> Result<(), ChromeDriverError> {
     match val {
         Value::String(s) => {
-            if contains_forbidden_marker(s).is_some() {
+            if contains_marker(s, FORBIDDEN_MARKERS).is_some() {
                 return Err(ChromeDriverError::ForbiddenCapability(
                     "COOKIES_PASSWORDS_JS_OR_CDP_FORBIDDEN",
                 ));
@@ -180,12 +416,45 @@ fn validate_value_safe(val: &Value) -> Result<(), ChromeDriverError> {
         }
         Value::Object(map) => {
             for (k, v) in map {
-                if contains_forbidden_marker(k).is_some() {
+                if contains_marker(k, FORBIDDEN_MARKERS).is_some() {
                     return Err(ChromeDriverError::ForbiddenCapability(
                         "FORBIDDEN_FIELD_IN_CHROME_PAYLOAD",
                     ));
                 }
                 validate_value_safe(v)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Validates extension responses: forbids all dangerous markers in object keys (including
+/// `password`), and forbids cookie/storage/JS/CDP markers in string values while permitting
+/// benign page prose like `"Forgot password?"` (password input values are structurally
+/// redacted by `content.js`).
+pub fn validate_response_value_safe(val: &Value) -> Result<(), ChromeDriverError> {
+    match val {
+        Value::String(s) => {
+            if contains_marker(s, FORBIDDEN_RESPONSE_VALUE_MARKERS).is_some() {
+                return Err(ChromeDriverError::ForbiddenCapability(
+                    "COOKIES_PASSWORDS_JS_OR_CDP_FORBIDDEN",
+                ));
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                validate_response_value_safe(v)?;
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                if contains_marker(k, FORBIDDEN_MARKERS).is_some() {
+                    return Err(ChromeDriverError::ForbiddenCapability(
+                        "FORBIDDEN_FIELD_IN_CHROME_PAYLOAD",
+                    ));
+                }
+                validate_response_value_safe(v)?;
             }
         }
         _ => {}
@@ -208,37 +477,221 @@ pub fn build_native_request(
         return Err(ChromeDriverError::OriginOrTabNotPermitted);
     }
     let payload = match op {
-        ChromeTypedOp::Read { selector } => json!({
+        ChromeTypedOp::Read { selector } => {
+            validate_selector(selector)?;
+            json!({
+                "version": "1.0",
+                "op": "read",
+                "extensionId": binding.extension_id,
+                "origin": binding.origin,
+                "profileId": binding.profile_id,
+                "tabId": binding.tab_id,
+                "documentGeneration": binding.document_generation,
+                "selector": selector,
+            })
+        }
+        ChromeTypedOp::Snapshot {
+            max_elements,
+            include_text,
+        } => {
+            let max_el = max_elements.unwrap_or(DEFAULT_SNAPSHOT_ELEMENTS);
+            if max_el == 0 || max_el > MAX_SNAPSHOT_ELEMENTS {
+                return Err(ChromeDriverError::InvalidOperation(
+                    "SNAPSHOT_MAX_ELEMENTS_OUT_OF_RANGE",
+                ));
+            }
+            json!({
+                "version": "1.0",
+                "op": "snapshot",
+                "extensionId": binding.extension_id,
+                "origin": binding.origin,
+                "profileId": binding.profile_id,
+                "tabId": binding.tab_id,
+                "documentGeneration": binding.document_generation,
+                "maxElements": max_el,
+                "includeText": include_text.unwrap_or(true),
+            })
+        }
+        ChromeTypedOp::QueryElements { selector, limit } => {
+            validate_selector(selector)?;
+            let max_items = limit.unwrap_or(DEFAULT_QUERY_ELEMENTS);
+            if max_items == 0 || max_items > MAX_QUERY_ELEMENTS {
+                return Err(ChromeDriverError::InvalidOperation(
+                    "QUERY_LIMIT_OUT_OF_RANGE",
+                ));
+            }
+            json!({
+                "version": "1.0",
+                "op": "query_elements",
+                "extensionId": binding.extension_id,
+                "origin": binding.origin,
+                "profileId": binding.profile_id,
+                "tabId": binding.tab_id,
+                "documentGeneration": binding.document_generation,
+                "selector": selector,
+                "limit": max_items,
+            })
+        }
+        ChromeTypedOp::GetPageState => json!({
             "version": "1.0",
-            "op": "read",
+            "op": "get_page_state",
             "extensionId": binding.extension_id,
             "origin": binding.origin,
             "profileId": binding.profile_id,
             "tabId": binding.tab_id,
             "documentGeneration": binding.document_generation,
-            "selector": selector,
         }),
-        ChromeTypedOp::Click { selector } => json!({
-            "version": "1.0",
-            "op": "click",
-            "extensionId": binding.extension_id,
-            "origin": binding.origin,
-            "profileId": binding.profile_id,
-            "tabId": binding.tab_id,
-            "documentGeneration": binding.document_generation,
-            "selector": selector,
-        }),
-        ChromeTypedOp::Type { selector, text } => json!({
-            "version": "1.0",
-            "op": "type",
-            "extensionId": binding.extension_id,
-            "origin": binding.origin,
-            "profileId": binding.profile_id,
-            "tabId": binding.tab_id,
-            "documentGeneration": binding.document_generation,
-            "selector": selector,
-            "text": text,
-        }),
+        ChromeTypedOp::WaitForSelector {
+            selector,
+            timeout_ms,
+            visible,
+        } => {
+            validate_selector(selector)?;
+            let wait_ms = timeout_ms.unwrap_or(DEFAULT_WAIT_TIMEOUT_MS);
+            if !(MIN_WAIT_TIMEOUT_MS..=MAX_WAIT_TIMEOUT_MS).contains(&wait_ms) {
+                return Err(ChromeDriverError::InvalidOperation(
+                    "WAIT_TIMEOUT_OUT_OF_RANGE",
+                ));
+            }
+            json!({
+                "version": "1.0",
+                "op": "wait_for_selector",
+                "extensionId": binding.extension_id,
+                "origin": binding.origin,
+                "profileId": binding.profile_id,
+                "tabId": binding.tab_id,
+                "documentGeneration": binding.document_generation,
+                "selector": selector,
+                "timeoutMs": wait_ms,
+                "visible": visible.unwrap_or(true),
+            })
+        }
+        ChromeTypedOp::Click { selector } => {
+            validate_selector(selector)?;
+            json!({
+                "version": "1.0",
+                "op": "click",
+                "extensionId": binding.extension_id,
+                "origin": binding.origin,
+                "profileId": binding.profile_id,
+                "tabId": binding.tab_id,
+                "documentGeneration": binding.document_generation,
+                "selector": selector,
+            })
+        }
+        ChromeTypedOp::Type {
+            selector,
+            text,
+            clear_first,
+        } => {
+            validate_selector(selector)?;
+            let mut obj = json!({
+                "version": "1.0",
+                "op": "type",
+                "extensionId": binding.extension_id,
+                "origin": binding.origin,
+                "profileId": binding.profile_id,
+                "tabId": binding.tab_id,
+                "documentGeneration": binding.document_generation,
+                "selector": selector,
+                "text": text,
+            });
+            if *clear_first {
+                obj["clearFirst"] = Value::Bool(true);
+            }
+            obj
+        }
+        ChromeTypedOp::SelectOption {
+            selector,
+            value,
+            label,
+        } => {
+            validate_selector(selector)?;
+            if value.is_none() && label.as_deref().is_none_or(str::is_empty) {
+                return Err(ChromeDriverError::InvalidOperation(
+                    "SELECT_OPTION_VALUE_OR_LABEL_REQUIRED",
+                ));
+            }
+            json!({
+                "version": "1.0",
+                "op": "select_option",
+                "extensionId": binding.extension_id,
+                "origin": binding.origin,
+                "profileId": binding.profile_id,
+                "tabId": binding.tab_id,
+                "documentGeneration": binding.document_generation,
+                "selector": selector,
+                "value": value,
+                "label": label,
+            })
+        }
+        ChromeTypedOp::Scroll {
+            selector,
+            delta_x,
+            delta_y,
+        } => {
+            if let Some(sel) = selector.as_deref() {
+                validate_selector(sel)?;
+            }
+            if delta_x.unsigned_abs() > MAX_SCROLL_DELTA as u32
+                || delta_y.unsigned_abs() > MAX_SCROLL_DELTA as u32
+            {
+                return Err(ChromeDriverError::InvalidOperation(
+                    "SCROLL_DELTA_OUT_OF_RANGE",
+                ));
+            }
+            json!({
+                "version": "1.0",
+                "op": "scroll",
+                "extensionId": binding.extension_id,
+                "origin": binding.origin,
+                "profileId": binding.profile_id,
+                "tabId": binding.tab_id,
+                "documentGeneration": binding.document_generation,
+                "selector": selector,
+                "deltaX": delta_x,
+                "deltaY": delta_y,
+            })
+        }
+        ChromeTypedOp::PressKey { selector, key } => {
+            if let Some(sel) = selector.as_deref() {
+                validate_selector(sel)?;
+            }
+            if !ALLOWED_PRESS_KEYS.contains(&key.as_str()) {
+                return Err(ChromeDriverError::InvalidOperation(
+                    "PRESS_KEY_NOT_ALLOWLISTED",
+                ));
+            }
+            json!({
+                "version": "1.0",
+                "op": "press_key",
+                "extensionId": binding.extension_id,
+                "origin": binding.origin,
+                "profileId": binding.profile_id,
+                "tabId": binding.tab_id,
+                "documentGeneration": binding.document_generation,
+                "selector": selector,
+                "key": key,
+            })
+        }
+        ChromeTypedOp::Navigate { url } => {
+            if contains_marker(url, FORBIDDEN_MARKERS).is_some() {
+                return Err(ChromeDriverError::ForbiddenCapability(
+                    "COOKIES_PASSWORDS_JS_OR_CDP_FORBIDDEN",
+                ));
+            }
+            let normalized = validate_navigation_url(url, binding)?;
+            json!({
+                "version": "1.0",
+                "op": "navigate",
+                "extensionId": binding.extension_id,
+                "origin": binding.origin,
+                "profileId": binding.profile_id,
+                "tabId": binding.tab_id,
+                "documentGeneration": binding.document_generation,
+                "url": normalized,
+            })
+        }
     };
     validate_value_safe(&payload)?;
     Ok(payload)
@@ -270,18 +723,28 @@ pub fn read_native_message<R: Read>(reader: &mut R) -> Result<Value, ChromeDrive
         .read_exact(&mut body)
         .map_err(|_| ChromeDriverError::InvalidFrame)?;
     let val: Value = serde_json::from_slice(&body).map_err(|_| ChromeDriverError::InvalidFrame)?;
-    // Scrub any cookies/passwords/CDP attempts even in extension responses.
-    validate_value_safe(&val)?;
+    validate_response_value_safe(&val)?;
     Ok(val)
 }
 
 pub struct ChromeNativeHost {
     pin: PinnedBinary,
+    bridge_dir: Option<PathBuf>,
 }
 
 impl ChromeNativeHost {
     pub fn new(pin: PinnedBinary) -> Self {
-        Self { pin }
+        Self {
+            pin,
+            bridge_dir: None,
+        }
+    }
+
+    pub fn with_bridge_dir(pin: PinnedBinary, bridge_dir: PathBuf) -> Self {
+        Self {
+            pin,
+            bridge_dir: Some(bridge_dir),
+        }
     }
 
     pub fn invoke_typed(
@@ -305,7 +768,7 @@ impl ChromeNativeHost {
         if cancel.is_some_and(CancelToken::is_cancelled) {
             return Err(ChromeDriverError::Cancelled("CHROME_CANCELLED_PRE_SEND"));
         }
-        let is_write = !matches!(op, ChromeTypedOp::Read { .. });
+        let is_write = !op.is_read_only();
         let req = build_native_request(policy, binding, op)?;
         let framed = encode_native_message(&req)?;
         let bin = self
@@ -315,12 +778,20 @@ impl ChromeNativeHost {
 
         let mut cmd = Command::new(bin);
         cmd.arg(format!("chrome-extension://{}/", binding.extension_id))
+            .arg("--invoke")
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         if let Some(sys_root) = std::env::var_os("SystemRoot") {
             cmd.env("SystemRoot", sys_root);
+        }
+        #[cfg(unix)]
+        if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR") {
+            cmd.env("XDG_RUNTIME_DIR", xdg);
+        }
+        if let Some(dir) = &self.bridge_dir {
+            cmd.env("AIAGENT_CHROME_BRIDGE_DIR", dir);
         }
         let child = cmd
             .spawn()
@@ -455,6 +926,7 @@ mod tests {
             ChromeTypedOp::Type {
                 selector: "#in".into(),
                 text: "document.cookie".into(),
+                clear_first: false,
             },
             ChromeTypedOp::Read {
                 selector: "Runtime.evaluate('1+1')".into(),
@@ -464,6 +936,9 @@ mod tests {
             },
             ChromeTypedOp::Read {
                 selector: "savedPassword".into(),
+            },
+            ChromeTypedOp::Navigate {
+                url: "javascript:alert(1)".into(),
             },
         ] {
             assert!(matches!(
@@ -482,6 +957,217 @@ mod tests {
                 }
             ),
             Err(ChromeDriverError::UserCancelled)
+        );
+    }
+
+    #[test]
+    fn extended_typed_ops_enforce_bounds_read_only_and_origin_fencing() {
+        let (mut policy, binding) = sample_policy_and_binding();
+        // Add a second allowed origin to verify Navigate still fences strictly to binding.origin.
+        policy.allow_origin("https://admin.example.com").unwrap();
+
+        // Read-only classification
+        assert!(ChromeTypedOp::Snapshot {
+            max_elements: None,
+            include_text: None,
+        }
+        .is_read_only());
+        assert!(ChromeTypedOp::QueryElements {
+            selector: "button".into(),
+            limit: Some(10),
+        }
+        .is_read_only());
+        assert!(ChromeTypedOp::GetPageState.is_read_only());
+        assert!(ChromeTypedOp::WaitForSelector {
+            selector: "#ready".into(),
+            timeout_ms: Some(1500),
+            visible: Some(true),
+        }
+        .is_read_only());
+
+        // Write classification
+        assert!(!ChromeTypedOp::SelectOption {
+            selector: "#country".into(),
+            value: Some("JP".into()),
+            label: None,
+        }
+        .is_read_only());
+        assert!(!ChromeTypedOp::Scroll {
+            selector: None,
+            delta_x: 0,
+            delta_y: 400,
+        }
+        .is_read_only());
+        assert!(!ChromeTypedOp::PressKey {
+            selector: Some("#search".into()),
+            key: "Enter".into(),
+        }
+        .is_read_only());
+        assert!(!ChromeTypedOp::Navigate {
+            url: "https://app.example.com/settings".into(),
+        }
+        .is_read_only());
+
+        // Valid requests succeed
+        let snap = build_native_request(
+            &policy,
+            &binding,
+            &ChromeTypedOp::Snapshot {
+                max_elements: Some(50),
+                include_text: Some(true),
+            },
+        )
+        .unwrap();
+        assert_eq!(snap["op"], "snapshot");
+        assert_eq!(snap["maxElements"], 50);
+
+        let nav = build_native_request(
+            &policy,
+            &binding,
+            &ChromeTypedOp::Navigate {
+                url: "https://app.example.com/dashboard?tab=1".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(nav["op"], "navigate");
+
+        // Cross-origin navigate to another policy-allowed origin MUST be rejected
+        assert_eq!(
+            build_native_request(
+                &policy,
+                &binding,
+                &ChromeTypedOp::Navigate {
+                    url: "https://admin.example.com/users".into(),
+                },
+            ),
+            Err(ChromeDriverError::OriginOrTabNotPermitted)
+        );
+
+        // Scroll i32::MIN must not panic or bypass bounds check
+        assert_eq!(
+            build_native_request(
+                &policy,
+                &binding,
+                &ChromeTypedOp::Scroll {
+                    selector: None,
+                    delta_x: i32::MIN,
+                    delta_y: 0,
+                },
+            ),
+            Err(ChromeDriverError::InvalidOperation(
+                "SCROLL_DELTA_OUT_OF_RANGE"
+            ))
+        );
+
+        // Bounds & allowlist rejections
+        assert_eq!(
+            build_native_request(
+                &policy,
+                &binding,
+                &ChromeTypedOp::Snapshot {
+                    max_elements: Some(MAX_SNAPSHOT_ELEMENTS + 1),
+                    include_text: None,
+                },
+            ),
+            Err(ChromeDriverError::InvalidOperation(
+                "SNAPSHOT_MAX_ELEMENTS_OUT_OF_RANGE"
+            ))
+        );
+        assert_eq!(
+            build_native_request(
+                &policy,
+                &binding,
+                &ChromeTypedOp::WaitForSelector {
+                    selector: "#x".into(),
+                    timeout_ms: Some(MAX_WAIT_TIMEOUT_MS + 1),
+                    visible: None,
+                },
+            ),
+            Err(ChromeDriverError::InvalidOperation(
+                "WAIT_TIMEOUT_OUT_OF_RANGE"
+            ))
+        );
+        assert_eq!(
+            build_native_request(
+                &policy,
+                &binding,
+                &ChromeTypedOp::PressKey {
+                    selector: None,
+                    key: "Control+W".into(),
+                },
+            ),
+            Err(ChromeDriverError::InvalidOperation(
+                "PRESS_KEY_NOT_ALLOWLISTED"
+            ))
+        );
+        assert_eq!(
+            build_native_request(
+                &policy,
+                &binding,
+                &ChromeTypedOp::SelectOption {
+                    selector: "#sel".into(),
+                    value: None,
+                    label: None,
+                },
+            ),
+            Err(ChromeDriverError::InvalidOperation(
+                "SELECT_OPTION_VALUE_OR_LABEL_REQUIRED"
+            ))
+        );
+    }
+
+    #[test]
+    fn response_validation_allows_benign_prose_but_blocks_sensitive_fields_and_apis() {
+        let benign = json!({
+            "ok": true,
+            "data": { "text": "Forgot password? Click here to reset." }
+        });
+        assert!(validate_response_value_safe(&benign).is_ok());
+
+        let leak_key = json!({
+            "ok": true,
+            "password": "secret"
+        });
+        assert!(matches!(
+            validate_response_value_safe(&leak_key),
+            Err(ChromeDriverError::ForbiddenCapability(_))
+        ));
+
+        let leak_cookie = json!({
+            "ok": true,
+            "data": "document.cookie=abc"
+        });
+        assert!(matches!(
+            validate_response_value_safe(&leak_cookie),
+            Err(ChromeDriverError::ForbiddenCapability(_))
+        ));
+    }
+
+    #[test]
+    fn detects_browser_kinds_from_exe_names() {
+        assert_eq!(
+            ChromeBrowserKind::from_exe_name(
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+            ),
+            ChromeBrowserKind::Chrome
+        );
+        assert_eq!(
+            ChromeBrowserKind::from_exe_name(
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+            ),
+            ChromeBrowserKind::Edge
+        );
+        assert_eq!(
+            ChromeBrowserKind::from_exe_name("brave.exe"),
+            ChromeBrowserKind::Brave
+        );
+        assert_eq!(
+            ChromeBrowserKind::from_exe_name("vivaldi.exe"),
+            ChromeBrowserKind::Chromium
+        );
+        assert_eq!(
+            ChromeBrowserKind::from_exe_name("notepad.exe"),
+            ChromeBrowserKind::Unknown
         );
     }
 
