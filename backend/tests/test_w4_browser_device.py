@@ -324,7 +324,15 @@ def test_w4_bd_t01_t02_chromium_observe_tab_privacy_takeover_and_isolation(
 
                     # Observe-only WS MUST forbid browser control inputs and terminate with 1008 INPUT_FORBIDDEN
                     ws.send_json({"kind": "CLICK", "x": 10, "y": 10})
-                    err_msg = ws.receive_json()
+                    err_msg: dict[str, object] | None = None
+                    for _ in range(15):
+                        msg = ws.receive()
+                        if "text" in msg and msg["text"]:
+                            ev = json.loads(msg["text"])
+                            if ev.get("type") == "error":
+                                err_msg = ev
+                                break
+                    assert err_msg is not None
                     assert err_msg["type"] == "error"
                     assert err_msg["code"] == "INPUT_FORBIDDEN"
 
