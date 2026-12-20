@@ -20790,9 +20790,11 @@ pub mod wasm_net {
             let clean_proposal_id = clean_proposal_id.to_owned();
             let mut csrf = None;
             let mut epoch = 0u64;
+            let mut initial_section = PrimarySection::Home;
             with_ctrl(&mut |c| {
                 csrf = c.csrf_token_str().map(str::to_owned);
                 epoch = c.state.session.scope.session_epoch;
+                initial_section = c.state.navigation.section.clone();
             });
             let logical_id = format!("ws:accept_space_proposal:{clean_proposal_id}");
             let payload_src = format!("accept_space_proposal:{clean_proposal_id}");
@@ -20854,7 +20856,9 @@ pub mod wasm_net {
                             let eff = {
                                 let mut out = Vec::new();
                                 with_ctrl(&mut |c| {
-                                    if c.state.session.scope.matches_session_epoch(epoch) {
+                                    if c.state.session.scope.matches_session_epoch(epoch)
+                                        && c.state.navigation.section == initial_section
+                                    {
                                         out = c.dispatch(Action::SelectSpace {
                                             space_id: sid.clone(),
                                         });
@@ -20863,7 +20867,9 @@ pub mod wasm_net {
                                 out
                             };
                             patch_ui();
-                            spawn_execute_effects(eff, with_ctrl, patch_ui);
+                            if !eff.is_empty() {
+                                spawn_execute_effects(eff, with_ctrl, patch_ui);
+                            }
                         } else {
                             patch_ui();
                         }
