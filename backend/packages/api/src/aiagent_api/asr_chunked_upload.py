@@ -554,7 +554,11 @@ class AsrChunkedUploadManager:
                 if session.expires_at <= time.time():
                     cleanup.append(self._cleanup_session_locked(session))
                     raise AsrChunkedUploadError("UPLOAD_EXPIRED", "ASR upload session expired", http_status=410)
-                if session.state != "completed" or session.assembled_path is None or not session.assembled_path.is_file():
+                if (
+                    session.state != "completed"
+                    or session.assembled_path is None
+                    or not session.assembled_path.is_file()
+                ):
                     raise AsrChunkedUploadError(
                         "UPLOAD_NOT_COMPLETED",
                         "ASR upload must be completed before submitting a transcription job",

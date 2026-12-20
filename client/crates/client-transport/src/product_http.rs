@@ -32,13 +32,12 @@ use crate::dto::{
     CreatePersonalChatRequest, CreateSpaceRequest, CreateSpaceResponse, CreateThreadRequest,
     CreateWatchRequest, DownloadedArtifact, ItemsEnvelope, LoginRequestDto,
     MAX_ATTACHMENT_CHUNK_BYTES, MessagePageDto, MessagePageQuery, MultimodalCapabilitiesDto,
-    NoteDto, NoteEnvelope,
-    PersonalChatDto, PersonalChatEnvelope, SendMessageRequest, SendMessageResponse, SpaceDto,
-    SpaceEnvelope, StudioGenerateRequest, StudioGenerateResponse, StudioLifecycleRequest,
-    StudioPreviewRequest, StudioPreviewResponse, StudioReleaseActionResponse,
-    StudioRollbackRequest, StudioStateDto, TaskControlRequest, ThreadDto, ThreadEnvelope,
-    UpdateChannelRequest, UpdateNoteRequest, UpdatePersonalChatRequest, UpdateSpaceRequest,
-    WatchDto,
+    NoteDto, NoteEnvelope, PersonalChatDto, PersonalChatEnvelope, SendMessageRequest,
+    SendMessageResponse, SpaceDto, SpaceEnvelope, StudioGenerateRequest, StudioGenerateResponse,
+    StudioLifecycleRequest, StudioPreviewRequest, StudioPreviewResponse,
+    StudioReleaseActionResponse, StudioRollbackRequest, StudioStateDto, TaskControlRequest,
+    ThreadDto, ThreadEnvelope, UpdateChannelRequest, UpdateNoteRequest, UpdatePersonalChatRequest,
+    UpdateSpaceRequest, WatchDto,
 };
 use crate::error::{TransportError, redact_secret_text};
 use crate::privacy::{

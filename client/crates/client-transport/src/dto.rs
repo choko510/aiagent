@@ -679,8 +679,10 @@ pub struct AttachmentUploadInitRequest {
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentUploadInitResponse {
     pub upload_id: String,
-    #[serde(default, alias = "chunkBytes")]
+    #[serde(default)]
     pub max_chunk_bytes: Option<usize>,
+    #[serde(default)]
+    pub chunk_bytes: Option<usize>,
     #[serde(default)]
     pub expected_bytes: Option<u64>,
     #[serde(default)]
@@ -689,8 +691,10 @@ pub struct AttachmentUploadInitResponse {
     pub chunk_count: Option<u32>,
     #[serde(default)]
     pub received_indices: Vec<u32>,
-    #[serde(default, alias = "state")]
+    #[serde(default)]
     pub status: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
 }
 
 impl AttachmentUploadInitResponse {
@@ -698,6 +702,7 @@ impl AttachmentUploadInitResponse {
     #[must_use]
     pub fn effective_chunk_bytes(&self) -> usize {
         self.max_chunk_bytes
+            .or(self.chunk_bytes)
             .unwrap_or(MAX_ATTACHMENT_CHUNK_BYTES)
             .clamp(1, MAX_ATTACHMENT_CHUNK_BYTES)
     }
@@ -943,9 +948,24 @@ mod hf01_dto_tests {
         let resp: AttachmentUploadInitResponse =
             serde_json::from_str(json).expect("parse AttachmentUploadInitResponse");
         assert_eq!(resp.upload_id, "up_123");
-        assert_eq!(resp.max_chunk_bytes, Some(262_144));
+        assert_eq!(resp.chunk_bytes, Some(262_144));
         assert_eq!(resp.effective_chunk_bytes(), 262_144);
-        assert_eq!(resp.status.as_deref(), Some("OPEN"));
+        assert_eq!(resp.state.as_deref(), Some("OPEN"));
+
+        // Both chunkBytes and maxChunkBytes (and both state and status) present simultaneously
+        // must deserialize cleanly without serde duplicate-field errors.
+        let both_json = r#"{
+            "uploadId": "up_both",
+            "chunkBytes": 131072,
+            "maxChunkBytes": 262144,
+            "state": "open",
+            "status": "open"
+        }"#;
+        let both_resp: AttachmentUploadInitResponse =
+            serde_json::from_str(both_json).expect("parse both chunkBytes and maxChunkBytes");
+        assert_eq!(both_resp.effective_chunk_bytes(), 262_144);
+        assert_eq!(both_resp.state.as_deref(), Some("open"));
+        assert_eq!(both_resp.status.as_deref(), Some("open"));
         // Without explicit receivedIndices, never guess from chunkCount / receivedBytes.
         assert!(!resp.is_chunk_received(0, 262_144));
         assert!(!resp.is_chunk_received(1, 262_144));

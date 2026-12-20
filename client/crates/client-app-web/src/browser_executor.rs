@@ -692,7 +692,12 @@ pub fn apply_multimodal_capabilities_response(
     expected_epoch: u64,
     dto: &MultimodalCapabilitiesDto,
 ) -> bool {
-    if !ctrl.state.session.scope.matches_session_epoch(expected_epoch) {
+    if !ctrl
+        .state
+        .session
+        .scope
+        .matches_session_epoch(expected_epoch)
+    {
         return false;
     }
     let limits = dto.resolved_limits();
@@ -717,8 +722,12 @@ pub fn format_upload_http_error(status: u16, stage: &str) -> String {
         413 => format!(
             "{stage}: ファイルまたはチャンクが容量上限を超えました (HTTP 413: サーバーまたは Cloudflare 等のプロキシ制限)"
         ),
-        429 => format!("{stage}: リクエストが集中しています。しばらく待ってから再試行してください (HTTP 429)"),
-        502..=504 => format!("{stage}: サーバーまたはプロキシが一時的に応答しませんでした (HTTP {status})"),
+        429 => format!(
+            "{stage}: リクエストが集中しています。しばらく待ってから再試行してください (HTTP 429)"
+        ),
+        502..=504 => {
+            format!("{stage}: サーバーまたはプロキシが一時的に応答しませんでした (HTTP {status})")
+        }
         _ => format!("{stage}: HTTP {status}"),
     }
 }
@@ -7268,8 +7277,7 @@ pub mod wasm_net {
             let mut complete_attempt = 0u32;
             let complete_res = loop {
                 complete_attempt += 1;
-                let res =
-                    execute_api_json::<AttachmentUploadCompleteResponse>(&complete_req).await;
+                let res = execute_api_json::<AttachmentUploadCompleteResponse>(&complete_req).await;
                 let retryable = match &res {
                     Ok((st, _)) => is_retryable_upload_status(*st),
                     Err(_) => true,
@@ -7430,7 +7438,11 @@ pub mod wasm_net {
         with_ctrl(&mut |c| {
             active = c.state.session.scope.session_epoch == epoch
                 && &c.state.chat.channel_id == expected_ch
-                && c.state.chat.attachments.iter().any(|d| d.local_id == local_id);
+                && c.state
+                    .chat
+                    .attachments
+                    .iter()
+                    .any(|d| d.local_id == local_id);
         });
         active
     }
@@ -7712,7 +7724,12 @@ pub mod wasm_net {
             let mut uploaded_bytes = 0u64;
 
             for idx in 0..total_chunks {
-                if !is_upload_draft_active(with_ctrl, epoch, &expected_channel_id, &pending_local_id) {
+                if !is_upload_draft_active(
+                    with_ctrl,
+                    epoch,
+                    &expected_channel_id,
+                    &pending_local_id,
+                ) {
                     if let Some(ref url) = preview_object_url {
                         revoke_object_urls(std::slice::from_ref(url));
                     }
@@ -7943,8 +7960,7 @@ pub mod wasm_net {
             let mut complete_attempt = 0u32;
             let complete_res = loop {
                 complete_attempt += 1;
-                let res =
-                    execute_api_json::<AttachmentUploadCompleteResponse>(&complete_req).await;
+                let res = execute_api_json::<AttachmentUploadCompleteResponse>(&complete_req).await;
                 let retryable = match &res {
                     Ok((st, _)) => is_retryable_upload_status(*st),
                     Err(_) => true,

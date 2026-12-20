@@ -1378,9 +1378,7 @@ def build_asr_router(
         tenant_id = str(s.tenant_id)
         user_id = str(s.user_id)
         try:
-            max_chunk_bytes = chunked_uploads.get_chunk_limit(
-                tenant_id=tenant_id, user_id=user_id, upload_id=upload_id
-            )
+            max_chunk_bytes = chunked_uploads.get_chunk_limit(tenant_id=tenant_id, user_id=user_id, upload_id=upload_id)
         except AsrChunkedUploadError as exc:
             raise _chunk_err_to_http(exc) from None
         total = 0
@@ -1461,7 +1459,10 @@ def build_asr_router(
         if file is not None and chunked_upload_id:
             raise HTTPException(
                 status_code=400,
-                detail={"code": AsrErrorCode.INVALID_AUDIO.value, "message": "Provide either file or upload_id, not both."},
+                detail={
+                    "code": AsrErrorCode.INVALID_AUDIO.value,
+                    "message": "Provide either file or upload_id, not both.",
+                },
             )
 
         if rt.is_worker_mode:
@@ -1795,7 +1796,10 @@ def build_asr_router(
         if file is not None and clean_upload_id:
             raise HTTPException(
                 status_code=400,
-                detail={"code": AsrErrorCode.INVALID_AUDIO.value, "message": "Provide either file or upload_id, not both."},
+                detail={
+                    "code": AsrErrorCode.INVALID_AUDIO.value,
+                    "message": "Provide either file or upload_id, not both.",
+                },
             )
 
         tmp_path: Path | None = None

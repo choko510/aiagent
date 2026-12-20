@@ -136,6 +136,7 @@ def test_multimodal_capabilities_and_configured_chunk_limit(tmp_path: Path, monk
     )
     # Test service.begin_upload returns both chunkBytes and maxChunkBytes
     from aiagent_multimodal.store import Principal
+
     principal = Principal("tenant-1", "user-1", "ws-1")
     payload = b"a" * (200 * 1024)
     sha = hashlib.sha256(payload).hexdigest()
