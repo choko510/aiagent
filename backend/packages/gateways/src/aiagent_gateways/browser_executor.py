@@ -17,7 +17,7 @@ import ssl
 import threading
 import time
 from collections.abc import Callable, Coroutine
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal, TypeVar, cast
@@ -667,8 +667,10 @@ class BrowserSessionExecutor:
         if not (callable(start_fn) and callable(nav_fn) and callable(content_fn)):
             raise BrowserError("JS_RENDERER_UNAVAILABLE")
 
+        research_policy = replace(policy, block_heavy_resources=True)
+
         async def _run_render() -> tuple[str, str | None, bool]:
-            await start_fn(render_sid, allow_js=True, network_policy=policy)
+            await start_fn(render_sid, allow_js=True, network_policy=research_policy)
             try:
                 await nav_fn(render_sid, url, wait_until="networkidle", timeout_ms=10_000)
                 pc = await content_fn(render_sid, max_chars=16_384, include_html=True, max_html_chars=32_768)
