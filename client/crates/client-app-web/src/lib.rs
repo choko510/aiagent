@@ -1622,20 +1622,35 @@ impl WebAppController {
             ""
         };
 
+        let studio_ti = if studio_sel { "0" } else { "-1" };
+        let themes_ti = if themes_sel { "0" } else { "-1" };
+        let mkt_ti = if mkt_sel { "0" } else { "-1" };
+        let mcp_ti = if mcp_sel { "0" } else { "-1" };
+
         let tab_header_html = format!(
             "<div class=\"v8-studio-topbar\">\
                <div class=\"v8-studio-title-group\">\
                  <h2 class=\"v8-ws-title\">カスタマイズ</h2>\
                  <span class=\"v8-studio-ws-badge\">{ws_label}</span>\
                </div>\
-               <div class=\"v8-tab-bar\" role=\"tablist\" aria-label=\"カスタマイズ切替\">\
-                 <button type=\"button\" role=\"tab\" class=\"v8-tab-btn\" data-studio-subtab=\"studio\" aria-selected=\"{studio_sel}\">UI 拡張</button>\
-                 <button type=\"button\" role=\"tab\" class=\"v8-tab-btn\" data-studio-subtab=\"themes\" aria-selected=\"{themes_sel}\">テーマ</button>\
-                 <button type=\"button\" role=\"tab\" class=\"v8-tab-btn\" data-studio-subtab=\"marketplace\" aria-selected=\"{mkt_sel}\">マーケットプレイス</button>\
-                 <button type=\"button\" role=\"tab\" class=\"v8-tab-btn\" data-studio-subtab=\"mcp\" aria-selected=\"{mcp_sel}\">MCP</button>\
+               <div id=\"v8-studio-tablist\" class=\"v8-tab-bar\" role=\"tablist\" aria-label=\"カスタマイズ切替\">\
+                 <button type=\"button\" role=\"tab\" tabindex=\"{studio_ti}\" class=\"v8-tab-btn\" data-studio-subtab=\"studio\" aria-selected=\"{studio_sel}\">UI 拡張</button>\
+                 <button type=\"button\" role=\"tab\" tabindex=\"{themes_ti}\" class=\"v8-tab-btn\" data-studio-subtab=\"themes\" aria-selected=\"{themes_sel}\">テーマ</button>\
+                 <button type=\"button\" role=\"tab\" tabindex=\"{mkt_ti}\" class=\"v8-tab-btn\" data-studio-subtab=\"marketplace\" aria-selected=\"{mkt_sel}\">マーケットプレイス</button>\
+                 <button type=\"button\" role=\"tab\" tabindex=\"{mcp_ti}\" class=\"v8-tab-btn\" data-studio-subtab=\"mcp\" aria-selected=\"{mcp_sel}\">MCP</button>\
                </div>\
              </div>"
         );
+
+        let safe_mode_urgent_html = if !studio_sel
+            && (self.customization_v2.safe_mode.safe_mode_active
+                || self.customization_v2.safe_mode.bisect_active
+                || self.customization_v2.safe_mode.bisect_culprit.is_some())
+        {
+            customization_v2_ui::render_safe_mode_bisect_html(&self.customization_v2.safe_mode)
+        } else {
+            String::new()
+        };
 
         let body_html = match self.studio_subtab {
             StudioSubTab::Studio => self.customization_v2.render_full_panel_html(),
@@ -1677,7 +1692,7 @@ impl WebAppController {
             }
         };
 
-        format!("{tab_header_html}{body_html}")
+        format!("{tab_header_html}{safe_mode_urgent_html}{body_html}")
     }
 
     #[must_use]
@@ -3827,6 +3842,8 @@ mod wasm_entry {
                         Some(("data-workspace-tab", v))
                     } else if let Some(v) = ae.get_attribute("data-console-subtab") {
                         Some(("data-console-subtab", v))
+                    } else if let Some(v) = ae.get_attribute("data-studio-subtab") {
+                        Some(("data-studio-subtab", v))
                     } else if let Some(v) = ae.get_attribute("data-activity-filter") {
                         Some(("data-activity-filter", v))
                     } else {

@@ -3188,9 +3188,20 @@ a:focus-visible {
   color: #fbbf24;
 }
 
-.v8-status-pill[data-tone="muted"] {
+.v8-status-pill[data-tone="muted"],
+.v8-status-pill[data-tone="neutral"] {
   background: var(--hover);
   color: var(--muted);
+}
+
+.v8-status-pill[data-tone="danger"] {
+  background: rgba(239, 68, 68, 0.16);
+  color: #dc2626;
+}
+
+[data-theme="dark"] .v8-status-pill[data-tone="danger"],
+[data-safe-mode="true"] .v8-status-pill[data-tone="danger"] {
+  color: #f87171;
 }
 
 /* Capabilities List */
@@ -4266,16 +4277,6 @@ a:focus-visible {
 .v8-studio-topbar .v8-tab-btn[aria-selected="true"] {
   background: var(--selected);
   color: var(--fg);
-}
-
-.v8-studio-kv-3 {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-@media (max-width: 720px) {
-  .v8-studio-kv-3 {
-    grid-template-columns: 1fr;
-  }
 }
 
 #btn-nav-studio .v8-rail-label {

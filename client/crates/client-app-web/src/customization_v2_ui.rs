@@ -2174,8 +2174,14 @@ pub fn render_safe_mode_bisect_html(state: &SafeModeBisectWebState) -> String {
         escape_html(state.reason.as_deref().unwrap_or(
             "標準 UI 保護リカバリが待機中です（問題発生時にいつでも安全に復旧できます）",
         ));
+    let section_role =
+        if state.safe_mode_active || state.bisect_active || state.bisect_culprit.is_some() {
+            "alert"
+        } else {
+            "region"
+        };
     let mut html = format!(
-        r#"<section class="v2-safe-mode" data-protected-shell="true" role="alert" aria-label="セーフモードと拡張機能バイセクト"><div class="v2-card-head"><div><h3>セーフモード・拡張機能バイセクト</h3><p class="v2-card-desc" data-failures="{}">{reason}</p></div></div><div class="v2-safe-actions"><button type="button" class="v2-btn v2-touch-44" data-v2-safe-action="restore-standard">標準 UI に戻す</button><button type="button" class="v2-btn v2-touch-44" data-v2-safe-action="rollback-lkg">安定版 (LKG) にロールバック</button></div>"#,
+        r#"<section class="v2-safe-mode" data-protected-shell="true" role="{section_role}" aria-label="セーフモードと拡張機能バイセクト"><div class="v2-card-head"><div><h3>セーフモード・拡張機能バイセクト</h3><p class="v2-card-desc" data-failures="{}">{reason}</p></div></div><div class="v2-safe-actions"><button type="button" class="v2-btn v2-touch-44" data-v2-safe-action="restore-standard">標準 UI に戻す</button><button type="button" class="v2-btn v2-touch-44" data-v2-safe-action="rollback-lkg">安定版 (LKG) にロールバック</button></div>"#,
         state.consecutive_failures
     );
 

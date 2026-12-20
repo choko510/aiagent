@@ -920,46 +920,70 @@ def test_pg_chromium_rust_wasm_web_full_ui_e2e_and_perf(
                 for tab_name in ("studio", "themes", "marketplace", "mcp"):
                     assert await page.locator(f'[data-studio-subtab="{tab_name}"]').count() == 1
 
-                # Backend /v1/ui/studio/* compatibility checks via authenticated browser context
+                # Backend /v1/ui/studio/* compatibility checks via authenticated browser context (with CSRF token)
+                sess_res = await page.request.get(f"{base_url}/v1/auth/session")
+                assert sess_res.status == 200
+                sess_body = await sess_res.json()
+                csrf_token = sess_body.get("csrfToken") or ""
+                assert csrf_token, f"Missing csrfToken in /v1/auth/session: {sess_body}"
+                csrf_headers = {"X-CSRF-Token": csrf_token}
+
                 prop_res = await page.request.post(
                     f"{base_url}/v1/ui/studio/space-proposal",
+                    headers=csrf_headers,
                     data={"prompt": "R8 workspace proposal"},
                 )
                 assert prop_res.status == 200
 
                 gen1_res = await page.request.post(
                     f"{base_url}/v1/ui/studio/generate",
+                    headers=csrf_headers,
                     data={"packageKind": "client-theme", "prompt": "R8 editorial dark theme v1"},
                 )
                 assert gen1_res.status == 201
                 rel1_body = await gen1_res.json()
-                rel1_id = rel1_body.get("releaseId") or rel1_body.get("id")
-                assert rel1_id
+                rel1_id = (rel1_body.get("release") or {}).get("id")
+                rel1_sha = rel1_body.get("artifactSha256")
+                assert rel1_id, f"Missing release.id in /v1/ui/studio/generate: {rel1_body}"
                 for step_action in ("approve", "install", "activate"):
+                    payload = {"expectedArtifactSha256": rel1_sha} if rel1_sha else {}
                     act_res = await page.request.post(
                         f"{base_url}/v1/ui/studio/releases/{rel1_id}/{step_action}",
-                        data={},
+                        headers=csrf_headers,
+                        data=payload,
                     )
                     assert act_res.status == 200
 
                 gen2_res = await page.request.post(
                     f"{base_url}/v1/ui/studio/generate",
+                    headers=csrf_headers,
                     data={"packageKind": "client-theme", "prompt": "R8 editorial light theme v2"},
                 )
                 assert gen2_res.status == 201
                 rel2_body = await gen2_res.json()
-                rel2_id = rel2_body.get("releaseId") or rel2_body.get("id")
-                assert rel2_id and rel2_id != rel1_id
+                rel2_id = (rel2_body.get("release") or {}).get("id")
+                rel2_sha = rel2_body.get("artifactSha256")
+                assert rel2_id and rel2_id != rel1_id, f"Invalid rel2_id: {rel2_body}"
                 for step_action in ("approve", "install", "activate"):
+                    payload = {"expectedArtifactSha256": rel2_sha} if rel2_sha else {}
                     act_res = await page.request.post(
                         f"{base_url}/v1/ui/studio/releases/{rel2_id}/{step_action}",
-                        data={},
+                        headers=csrf_headers,
+                        data=payload,
                     )
                     assert act_res.status == 200
 
-                rb_res = await page.request.post(f"{base_url}/v1/ui/studio/rollback", data={"target": "lkg"})
+                rb_res = await page.request.post(
+                    f"{base_url}/v1/ui/studio/rollback",
+                    headers=csrf_headers,
+                    data={"packageKind": "client-theme", "confirmReauth": True},
+                )
                 assert rb_res.status == 200
-                rev_res = await page.request.post(f"{base_url}/v1/ui/studio/releases/{rel1_id}/revoke", data={})
+                rev_res = await page.request.post(
+                    f"{base_url}/v1/ui/studio/releases/{rel1_id}/revoke",
+                    headers=csrf_headers,
+                    data={},
+                )
                 assert rev_res.status == 200
                 flows["16_studio_real_state_generate_proposal_lifecycle_and_rollback"] = "PASSED"
 

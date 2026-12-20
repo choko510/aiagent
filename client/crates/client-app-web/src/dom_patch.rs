@@ -574,7 +574,7 @@ pub fn render_skeleton_html(
                     </section>\
                   </div>\
                 </section>\
-                <section id=\"v8-studio\" class=\"v8-section-panel\" aria-label=\"AIカスタマイズスタジオ\" data-wasm-enabled=\"false\" hidden>\
+                <section id=\"v8-studio\" class=\"v8-section-panel\" aria-label=\"カスタマイズ\" data-wasm-enabled=\"false\" hidden>\
                   <div class=\"v8-page-inner\">\
                     <div id=\"v8-studio-body\"></div>\
                     <div id=\"v8-slot-settings-sections\" class=\"v2-slot-anchor\" data-product-anchor=\"settings.sections\"></div>\
