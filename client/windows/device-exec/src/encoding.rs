@@ -633,4 +633,27 @@ mod tests {
         assert_eq!(d16le_sur.encoding_used, "UTF-16LE");
         assert_eq!(d16le_sur.invalid_sequences, 0);
     }
+
+    #[test]
+    fn utf16_bom_empty_and_non_nul_cjk_decode_cleanly() {
+        // BOM-only UTF-16LE / UTF-16BE files (empty body).
+        let d_empty_le = decode_bytes(&[0xFF, 0xFE], EncodingMode::Auto, None);
+        assert_eq!(d_empty_le.text, "");
+        assert_eq!(d_empty_le.encoding_used, "UTF-16LE");
+        assert!(d_empty_le.had_bom);
+        assert_eq!(d_empty_le.invalid_sequences, 0);
+
+        let d_empty_be = decode_bytes(&[0xFE, 0xFF], EncodingMode::Auto, None);
+        assert_eq!(d_empty_be.text, "");
+        assert_eq!(d_empty_be.encoding_used, "UTF-16BE");
+        assert!(d_empty_be.had_bom);
+        assert_eq!(d_empty_be.invalid_sequences, 0);
+
+        // NUL-free UTF-16LE CJK ("漢字" = 22 6F 57 5B) must stay UTF-16LE, not UTF-8.
+        let d_cjk_le = decode_bytes(&[0xFF, 0xFE, 0x22, 0x6F, 0x57, 0x5B], EncodingMode::Auto, None);
+        assert_eq!(d_cjk_le.text, "漢字");
+        assert_eq!(d_cjk_le.encoding_used, "UTF-16LE");
+        assert!(d_cjk_le.had_bom);
+        assert_eq!(d_cjk_le.invalid_sequences, 0);
+    }
 }
