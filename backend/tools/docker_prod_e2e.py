@@ -876,7 +876,17 @@ class ProdComposeE2EHarness:
         return {"postgresHealthy": True, "serverVersion": pg_version}
 
     def step_07_run_migrations_schema_62(self) -> dict[str, Any]:
-        mig = self._dc("run", "--rm", "--no-deps", "--entrypoint", "sh", "app", "-c", "python -m aiagent_core.migrate up && python -m aiagent_core.admin logins", timeout_s=180)
+        mig = self._dc(
+            "run",
+            "--rm",
+            "--no-deps",
+            "--entrypoint",
+            "sh",
+            "app",
+            "-c",
+            "python -m aiagent_core.migrate up && python -m aiagent_core.admin logins",
+            timeout_s=180,
+        )
         if mig.returncode != 0:
             raise RuntimeError(f"migrate failed: {mig.stderr.strip() or mig.stdout.strip()}")
 

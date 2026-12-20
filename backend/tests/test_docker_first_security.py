@@ -1428,9 +1428,7 @@ def test_r3_02_ed25519_key_separation_gen_secrets_probe_and_compose(tmp_path: Pa
 
     # probe_secret_non_exposure rejects attestation_signing_key on ANY container (control or untrusted)
     base = _make_healthy_containers()
-    bad_ctrl = [
-        replace(c, secrets=(*c.secrets, "attestation_signing_key")) if c.service == "app" else c for c in base
-    ]
+    bad_ctrl = [replace(c, secrets=(*c.secrets, "attestation_signing_key")) if c.service == "app" else c for c in base]
     sec_ctrl = docker_attestation.probe_secret_non_exposure(bad_ctrl)
     assert sec_ctrl["ok"] is False
     assert any("app:forbidden_secrets=attestation_signing_key" in v for v in sec_ctrl["violations"])

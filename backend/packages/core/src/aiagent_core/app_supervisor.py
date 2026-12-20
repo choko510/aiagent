@@ -287,7 +287,9 @@ async def _wait_subprocess_with_stop(
     if wait_task in done:
         return wait_task.result()
 
-    reason = "shutdown requested" if (stop_task is not None and stop_task in done) else f"timed out after {timeout_s:.1f}s"
+    reason = (
+        "shutdown requested" if (stop_task is not None and stop_task in done) else f"timed out after {timeout_s:.1f}s"
+    )
     log.warning("terminating startup step", extra={"fields": {"step": label, "reason": reason}})
     with contextlib.suppress(ProcessLookupError):
         proc.terminate()
@@ -316,9 +318,7 @@ async def run_startup_migrations(
         return
 
     timeout_s = (
-        step_timeout_s
-        if step_timeout_s is not None
-        else _env_float("AIAGENT_SUPERVISOR_MIGRATE_TIMEOUT_S", 180.0, e)
+        step_timeout_s if step_timeout_s is not None else _env_float("AIAGENT_SUPERVISOR_MIGRATE_TIMEOUT_S", 180.0, e)
     )
 
     py = sys.executable
@@ -526,9 +526,7 @@ class AppSupervisor:
 
     async def _terminate_group(self, names: list[str], timeout_s: float) -> None:
         active = [
-            (name, self.procs[name])
-            for name in names
-            if name in self.procs and self.procs[name].returncode is None
+            (name, self.procs[name]) for name in names if name in self.procs and self.procs[name].returncode is None
         ]
         if not active:
             return
