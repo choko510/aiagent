@@ -194,3 +194,24 @@ async def test_camoufox_strict_click_submit_and_ambiguity_guards():
         assert await worker.click("session-action", BrowserTarget("test_id", "go")) == "NEEDS_LOGIN"
     finally:
         await worker.shutdown()
+
+
+def test_split_storage_state_for_firefox_separates_host_only_and_single_label_cookies() -> None:
+    from aiagent_browser.worker import _split_storage_state_for_firefox
+
+    state = {
+        "cookies": [
+            {"name": "h_only", "value": "hv", "domain": "example.test", "path": "/", "secure": True, "httpOnly": False},
+            {"name": "d_sub", "value": "dv", "domain": ".example.test", "path": "/", "secure": True, "httpOnly": False},
+            {"name": "portal_sid", "value": "42", "domain": "portal", "path": "/", "secure": False, "httpOnly": True},
+            {"name": "expired", "value": "old", "domain": "example.test", "path": "/", "expires": 1.0},
+        ],
+        "origins": [],
+    }
+    cleaned, host_only = _split_storage_state_for_firefox(state)
+    assert [c["name"] for c in cleaned["cookies"]] == ["d_sub"]
+    assert [c["name"] for c in host_only] == ["h_only", "portal_sid"]
+    assert host_only[0]["url"] == "https://example.test/"
+    assert "domain" not in host_only[0]
+    assert host_only[1]["url"] == "http://portal/"
+    assert host_only[1]["httpOnly"] is True

@@ -318,6 +318,55 @@ def _resolve_camoufox_executable(explicit_path: str | None) -> str | None:
     return None
 
 
+def _split_storage_state_for_firefox(
+    storage_state: dict[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Separate host-only cookies (bare domain, no leading dot) for Firefox/Camoufox compatibility.
+
+    Playwright Firefox's ``new_context(storage_state=...)`` treats bare ``domain`` entries as
+    domain cookies (matching subdomains) and rejects single-label hostnames (e.g. ``portal``).
+    Adding host-only cookies via ``context.add_cookies`` with ``url`` preserves RFC 6265 host-only
+    isolation and supports single-label Compose/intranet hostnames.
+    """
+    raw_cookies = storage_state.get("cookies")
+    if not isinstance(raw_cookies, list) or not raw_cookies:
+        return storage_state, []
+    now_ts = datetime.now(UTC).timestamp()
+    domain_cookies: list[dict[str, Any]] = []
+    host_only_cookies: list[dict[str, Any]] = []
+    for c in raw_cookies:
+        if not isinstance(c, dict):
+            continue
+        expires = c.get("expires")
+        if isinstance(expires, (int, float)) and expires > 0 and float(expires) <= now_ts:
+            continue
+        dom = str(c.get("domain") or "").strip()
+        if not dom or dom.startswith("."):
+            domain_cookies.append(c)
+            continue
+        path = str(c.get("path") or "/").strip() or "/"
+        if not path.startswith("/"):
+            path = "/" + path
+        scheme = "https" if bool(c.get("secure")) else "http"
+        host_net = f"[{dom}]" if ":" in dom and not dom.startswith("[") else dom
+        host_entry: dict[str, Any] = {
+            "name": str(c.get("name") or ""),
+            "value": str(c.get("value") or ""),
+            "url": f"{scheme}://{host_net}{path}",
+            "httpOnly": bool(c.get("httpOnly", False)),
+            "secure": bool(c.get("secure", False)),
+        }
+        if isinstance(expires, (int, float)) and expires > 0:
+            host_entry["expires"] = float(expires)
+        same_site = c.get("sameSite")
+        if same_site in ("Strict", "Lax", "None"):
+            host_entry["sameSite"] = same_site
+        host_only_cookies.append(host_entry)
+    cleaned_state = dict(storage_state)
+    cleaned_state["cookies"] = domain_cookies
+    return cleaned_state, host_only_cookies
+
+
 def _sanitize_download_filename(suggested: str) -> str:
     base = Path(suggested or "download.bin").name
     cleaned = _SAFE_FILENAME_RE.sub("_", base).strip("._")
@@ -501,9 +550,13 @@ class PlaywrightBrowserWorker:
                     "permissions": [],
                     "viewport": {"width": 1280, "height": 720},
                 }
+                host_only_cookies: list[dict[str, Any]] = []
                 if storage_state is not None:
-                    ctx_kwargs["storage_state"] = storage_state
+                    cleaned_state, host_only_cookies = _split_storage_state_for_firefox(storage_state)
+                    ctx_kwargs["storage_state"] = cleaned_state
                 context = await browser.new_context(**ctx_kwargs)
+                if host_only_cookies:
+                    await context.add_cookies(host_only_cookies)  # type: ignore[arg-type]
                 await self._install_egress_filter(context, policy, blocked)
                 page = await context.new_page()
             except Exception as exc:
@@ -1471,8 +1524,19 @@ class PlaywrightBrowserWorker:
             obj = self._pages.get(session_id)
             if obj is None or obj.page.is_closed():
                 raise BrowserError("BROWSER_CRASHED")
+            target_host = (urlsplit(url).hostname or "").lower()
             cookies = await obj.context.cookies([url])
-            return "; ".join(f"{c['name']}={c['value']}" for c in cookies if c.get("name"))
+            matched = [
+                c
+                for c in cookies
+                if c.get("name")
+                and (
+                    not target_host
+                    or str(c.get("domain") or "").startswith(".")
+                    or str(c.get("domain") or "").lower() == target_host
+                )
+            ]
+            return "; ".join(f"{c['name']}={c['value']}" for c in matched)
 
     async def apply_set_cookies(self, session_id: str, origin_url: str, set_cookies: tuple[str, ...]) -> None:
         if not set_cookies:
