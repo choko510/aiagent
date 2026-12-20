@@ -4050,7 +4050,7 @@ mod wasm_entry {
             return;
         };
         let Some(btn) = target
-            .closest("button, [data-space-id], [data-channel-id], [data-chat-id], [data-panel-tab], [data-approval-decision], [data-reconcile-approvals], [data-select-artifact], [data-download-artifact], [data-cancel-task], [data-studio-rollback], [data-studio-action], [data-v2-studio-action], [data-v2-mgr-action], [data-v2-safe-action], [data-v2-bisect-action], [data-v2-confirm-approve], [data-v2-confirm-cancel], [data-v2-reconcile-capability-receipt], [data-v2-watchdog-recover], [data-v2-action], [data-v2-action-id], [data-v2-capability], [data-v2-ext-action], [data-v2-slot-action], [data-action][data-ext-id], [data-workspace-tab], [data-settings-section-tab], [data-ai-category], [data-ai-action], [data-ai-codex-action], [data-ai-cli-action], [data-ai-models-action], [data-ai-model-action], [data-console-subtab], [data-workspace-refresh], [data-workspace-emergency-reset], [data-console-task-action], [data-console-device-estop], [data-workspace-hub-section], [data-workspace-hub-locale], [data-workspace-hub-action], [data-ai-allowlist-delete], [data-schedule-action], [data-hub-collapse-toggle], [data-remove-attachment], [data-system-update-action], [data-account-action], [data-account-session-revoke], [data-admin-user-action], [data-admin-user-role], [data-admin-user-toggle-disabled], [data-admin-user-reset-pw]")
+            .closest("button, [data-space-id], [data-channel-id], [data-chat-id], [data-panel-tab], [data-approval-decision], [data-reconcile-approvals], [data-select-artifact], [data-download-artifact], [data-cancel-task], [data-studio-rollback], [data-studio-action], [data-v2-studio-action], [data-v2-mgr-action], [data-v2-safe-action], [data-v2-bisect-action], [data-v2-confirm-approve], [data-v2-confirm-cancel], [data-v2-reconcile-capability-receipt], [data-v2-watchdog-recover], [data-v2-action], [data-v2-action-id], [data-v2-capability], [data-v2-ext-action], [data-v2-slot-action], [data-action][data-ext-id], [data-workspace-tab], [data-settings-section-tab], [data-ai-category], [data-ai-action], [data-ai-codex-action], [data-ai-cli-action], [data-ai-models-action], [data-ai-model-action], [data-console-subtab], [data-workspace-refresh], [data-workspace-emergency-reset], [data-console-task-action], [data-console-device-estop], [data-workspace-hub-section], [data-workspace-hub-locale], [data-workspace-hub-action], [data-ai-allowlist-delete], [data-schedule-action], [data-hub-collapse-toggle], [data-remove-attachment], [data-system-update-action], [data-embedding-model-action], [data-account-action], [data-account-session-revoke], [data-admin-user-action], [data-admin-user-role], [data-admin-user-toggle-disabled], [data-admin-user-reset-pw]")
             .ok()
             .flatten()
         else {
@@ -5349,6 +5349,13 @@ mod wasm_entry {
                     wasm_net::spawn_refresh_ai_connections(with_controller, patch_dom);
                     if sec == client_core::SettingsSectionId::AiConnections {
                         wasm_net::spawn_probe_codex_bridge(with_controller, patch_dom);
+                    } else if sec == client_core::SettingsSectionId::AiModels {
+                        wasm_net::spawn_local_embedding_model_action(
+                            "refresh".to_owned(),
+                            String::new(),
+                            with_controller,
+                            patch_dom,
+                        );
                     }
                 }
             }
@@ -5583,6 +5590,34 @@ mod wasm_entry {
             } else if let Some(sched_id) = btn.get_attribute("data-schedule-id") {
                 wasm_net::spawn_schedule_action(sched_id, sched_action, with_controller, patch_dom);
             }
+            return;
+        }
+        if let Some(emb_action) = btn.get_attribute("data-embedding-model-action") {
+            let model_id = btn
+                .get_attribute("data-embedding-model-id")
+                .unwrap_or_default();
+            if emb_action != "refresh" && model_id.trim().is_empty() {
+                return;
+            }
+            if emb_action == "delete" {
+                let confirmed = web_sys::window()
+                    .and_then(|w| {
+                        w.confirm_with_message(&format!(
+                            "ローカル Embedding モデル「{model_id}」をサーバーのキャッシュから削除します。よろしいですか？"
+                        ))
+                        .ok()
+                    })
+                    .unwrap_or(false);
+                if !confirmed {
+                    return;
+                }
+            }
+            wasm_net::spawn_local_embedding_model_action(
+                emb_action,
+                model_id,
+                with_controller,
+                patch_dom,
+            );
             return;
         }
         if let Some(upd_action) = btn.get_attribute("data-system-update-action") {

@@ -156,9 +156,15 @@ class LocalEmbeddingConfig:
         exec_providers = tuple(str(p) for p in raw["execution_providers"] if str(p).strip()) or (
             "CPUExecutionProvider",
         )
+        resolved_model_dir = str(raw["model_dir"])
+        resolved_model_name = str(raw["model"])
+        if not resolved_model_dir:
+            from .local_embedding_manager import resolve_local_embedding_model_dir
+
+            resolved_model_dir, resolved_model_name = resolve_local_embedding_model_dir(env=env)
         return cls(
-            model_dir=str(raw["model_dir"]),
-            model_name=str(raw["model"]),
+            model_dir=resolved_model_dir,
+            model_name=resolved_model_name,
             dimensions=dims,
             onnx_file=str(raw["onnx_file"]),
             pooling=pooling,
@@ -211,8 +217,27 @@ def resolve_local_model_spec(cfg: LocalEmbeddingConfig) -> LocalEmbeddingModelSp
     if not model_dir.is_dir():
         raise ProviderError("EMBEDDING_MODEL_DIR_MISSING", False)
 
+    manifest_candidate = model_dir / "manifest.json"
+    manifest_path: Path | None = None
+    manifest_onnx_file: str | None = None
+    if os.path.lexists(manifest_candidate):
+        manifest_path = _resolve_contained_file(
+            model_dir, "manifest.json", missing_code="EMBEDDING_MODEL_INTEGRITY_FAILED"
+        )
+        if not cfg.onnx_file:
+            try:
+                raw_mf = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if isinstance(raw_mf, dict):
+                    cand = raw_mf.get("onnx_file")
+                    if isinstance(cand, str) and cand.strip():
+                        manifest_onnx_file = cand.strip()
+            except (OSError, ValueError):
+                manifest_onnx_file = None
+
     if cfg.onnx_file:
         onnx_path = _resolve_contained_file(model_dir, cfg.onnx_file, missing_code="EMBEDDING_MODEL_FILE_MISSING")
+    elif manifest_onnx_file is not None:
+        onnx_path = _resolve_contained_file(model_dir, manifest_onnx_file, missing_code="EMBEDDING_MODEL_FILE_MISSING")
     else:
         onnx_path_opt: Path | None = None
         for candidate_name in ONNX_CANDIDATE_FILENAMES:
@@ -227,13 +252,6 @@ def resolve_local_model_spec(cfg: LocalEmbeddingConfig) -> LocalEmbeddingModelSp
         onnx_path = onnx_path_opt
 
     tokenizer_path = _resolve_contained_file(model_dir, "tokenizer.json", missing_code="EMBEDDING_TOKENIZER_MISSING")
-
-    manifest_candidate = model_dir / "manifest.json"
-    manifest_path: Path | None = None
-    if os.path.lexists(manifest_candidate):
-        manifest_path = _resolve_contained_file(
-            model_dir, "manifest.json", missing_code="EMBEDDING_MODEL_INTEGRITY_FAILED"
-        )
 
     expected_sha = cfg.manifest_sha256.strip().lower() or None
     return LocalEmbeddingModelSpec(
@@ -265,8 +283,14 @@ def verify_local_model_integrity(spec: LocalEmbeddingModelSpec) -> None:
             raise ProviderError("EMBEDDING_MODEL_INTEGRITY_FAILED", False) from exc
         if not isinstance(raw_manifest, dict) or not raw_manifest:
             raise ProviderError("EMBEDDING_MODEL_INTEGRITY_FAILED", False)
+        if "files" in raw_manifest:
+            files_map = raw_manifest.get("files")
+            if not isinstance(files_map, dict) or not files_map:
+                raise ProviderError("EMBEDDING_MODEL_INTEGRITY_FAILED", False)
+        else:
+            files_map = raw_manifest
         verified_paths: set[Path] = set()
-        for rel_name, expected in raw_manifest.items():
+        for rel_name, expected in files_map.items():
             if not isinstance(rel_name, str) or not isinstance(expected, str):
                 raise ProviderError("EMBEDDING_MODEL_INTEGRITY_FAILED", False)
             expected_norm = expected.strip().lower()
