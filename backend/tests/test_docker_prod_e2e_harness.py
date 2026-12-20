@@ -178,7 +178,7 @@ def test_overlay_validator_rejects_dev_profile_or_fakemodel(tmp_path: Path) -> N
 
     # Reject attaching runtime to e2e-egress
     bad_net = json.loads(json.dumps(base))
-    bad_net["services"]["runtime"] = {"networks": ["e2e-egress"]}
+    bad_net["services"]["app"] = {"networks": ["e2e-egress"]}
     p3 = tmp_path / "bad_net.yaml"
     p3.write_text(yaml.safe_dump(bad_net), encoding="utf-8")
     with pytest.raises(ValueError, match="sentinel and e2e-world"):

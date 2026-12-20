@@ -295,7 +295,7 @@ class DockerAsrProductE2ERunner:
         )
 
     def step_01_verify_images_and_api_isolation(self) -> dict[str, Any]:
-        for svc in ("api", "asr", "migrate"):
+        for svc in ("all", "asr"):
             _run([self.docker_bin, "image", "inspect", self._img(svc)], timeout_s=30)
         _run(
             [
@@ -306,7 +306,7 @@ class DockerAsrProductE2ERunner:
                 "none",
                 "--entrypoint",
                 "python",
-                self._img("api"),
+                self._img("all"),
                 "-c",
                 "import importlib.util, sys; "
                 "assert 'onnxruntime' not in sys.modules and importlib.util.find_spec('onnxruntime') is None",
@@ -314,7 +314,7 @@ class DockerAsrProductE2ERunner:
             timeout_s=30,
         )
         return {
-            "images": [self._img("api"), self._img("asr"), self._img("migrate")],
+            "images": [self._img("all"), self._img("asr")],
             "apiOnnxruntimeAbsent": True,
         }
 
@@ -521,7 +521,7 @@ class DockerAsrProductE2ERunner:
                 "AIAGENT_LOGIN_PASSWORDS_FILE=/run/secrets/login_passwords",
                 "--entrypoint",
                 "sh",
-                self._img("migrate"),
+                self._img("all"),
                 "-c",
                 "python -m aiagent_core.migrate up && python -m aiagent_core.admin logins",
             ],
@@ -542,7 +542,7 @@ class DockerAsrProductE2ERunner:
                     "AIAGENT_MIGRATE_DSN_FILE=/run/secrets/migrate_dsn",
                     "--entrypoint",
                     "python",
-                    self._img("migrate"),
+                    self._img("all"),
                     "-m",
                     "aiagent_core.admin",
                     "tenant",
@@ -678,7 +678,7 @@ class DockerAsrProductE2ERunner:
                 "AIAGENT_BROWSER_STORAGE_KEYS_FILE=/run/secrets/browser_storage_keys",
                 "-e",
                 "AIAGENT_MMI_BLOB_ROOT=/var/lib/aiagent/mmi-blobs",
-                self._img("api"),
+                self._img("all"),
                 "python",
                 "-m",
                 "aiagent_api.app",

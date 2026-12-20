@@ -8,6 +8,7 @@ an egress config, or with any `allow_private` destination.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from typing import Any
 
@@ -24,6 +25,8 @@ from aiagent_domain.rpcwire import RpcError
 
 from .authority import _EMPTY_BODY_SHA256, Sentinel, load_config
 from .egress import EgressProxy
+
+log = logging.getLogger("aiagent.sentinel")
 
 
 def build_server(keys: dict[str, bytes], endpoint: str, s: Sentinel) -> RpcServer:
@@ -253,21 +256,30 @@ async def serve() -> None:
         health_host=os.environ.get("AIAGENT_HEALTH_HOST", "127.0.0.1"),
     )
     life.install_signals()
-    await srv.start()
-    host, _, port = config.env("AIAGENT_EGRESS_LISTEN", "127.0.0.1:3128").rpartition(":")
-    await proxy.start(host, int(port))
-    ingress_listen = os.environ.get("AIAGENT_INGRESS_LISTEN", "").strip()
-    ingress_target = os.environ.get("AIAGENT_INGRESS_TARGET", "").strip()
-    ingress_srv = await start_forwarder(ingress_listen, ingress_target) if (ingress_listen and ingress_target) else None
-    await life.start_health()
-    await life.stopping.wait()
-    if ingress_srv is not None:
-        ingress_srv.close()
-        await ingress_srv.wait_closed()
-    await proxy.close()
-    await srv.close()
-    await life.close()
-    db.close()
+    ingress_srv = None
+    try:
+        await srv.start()
+        host, _, port = config.env("AIAGENT_EGRESS_LISTEN", "127.0.0.1:3128").rpartition(":")
+        await proxy.start(host, int(port))
+        ingress_listen = os.environ.get("AIAGENT_INGRESS_LISTEN", "").strip()
+        ingress_target = os.environ.get("AIAGENT_INGRESS_TARGET", "").strip()
+        if bool(ingress_listen) != bool(ingress_target):
+            log.warning(
+                "partial ingress forwarder config ignored; both AIAGENT_INGRESS_LISTEN and AIAGENT_INGRESS_TARGET are required",
+                extra={"fields": {"listen": ingress_listen, "target": ingress_target}},
+            )
+        elif ingress_listen and ingress_target:
+            ingress_srv = await start_forwarder(ingress_listen, ingress_target)
+        await life.start_health()
+        await life.stopping.wait()
+    finally:
+        if ingress_srv is not None:
+            ingress_srv.close()
+            await ingress_srv.wait_closed(drain_timeout_s=5.0)
+        await proxy.close()
+        await srv.close()
+        await life.close()
+        db.close()
 
 
 if __name__ == "__main__":

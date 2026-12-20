@@ -531,15 +531,8 @@ def test_r1_05_active_enforcement_probes_with_injectable_runner() -> None:
     import subprocess
 
     containers = _make_healthy_containers()
-    # Add required RPC secrets to model-gateway and tool-gateway for probe_rpc_authentication
-    updated: list[docker_attestation.ContainerInspection] = []
-    for c in containers:
-        if c.service == "model-gateway":
-            updated.append(replace(c, secrets=("model_gateway_dsn", "model_gateway_rpc_keys")))
-        elif c.service == "tool-gateway":
-            updated.append(replace(c, secrets=("tool_gateway_dsn", "tool_gateway_rpc_keys")))
-        else:
-            updated.append(c)
+    # Consolidated `app` already holds model_gateway_rpc_keys and tool_gateway_rpc_keys.
+    updated: list[docker_attestation.ContainerInspection] = list(containers)
 
     def passing_runner(cmd: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
         script = cmd[-1]
@@ -1012,12 +1005,7 @@ def test_r2_02_cross_task_cgroup_seccomp_and_rpc_phase_probes() -> None:
 
     # 4. RPC verification: NEVER marks PASS during bootstrap; verifies live rejection in full-runtime
     containers = _make_healthy_containers()
-    updated = [
-        replace(c, secrets=("model_gateway_dsn", "model_gateway_rpc_keys"))
-        if c.service == "model-gateway"
-        else (replace(c, secrets=("tool_gateway_dsn", "tool_gateway_rpc_keys")) if c.service == "tool-gateway" else c)
-        for c in containers
-    ]
+    updated = list(containers)
     rpc_boot = docker_attestation.probe_rpc_authentication(
         updated, base_cmd=["docker", "compose", "-p", "aiagent"], runner=full_runner, run_live_rpc_probe=False
     )

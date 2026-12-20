@@ -714,7 +714,7 @@ def _mount_is_forbidden(mount_src: str) -> bool:
 
 
 def probe_secret_non_exposure(containers: list[ContainerInspection]) -> dict[str, Any]:
-    """Verify no forbidden provider/DB secrets are exposed to untrusted `cell`, `edge`, or `api`."""
+    """Verify no forbidden provider/DB/sentinel secrets are exposed to untrusted `cell`, `edge`, or `app`."""
     by_svc = {c.service: c for c in containers}
     violations: list[str] = []
 
@@ -733,7 +733,16 @@ def probe_secret_non_exposure(containers: list[ContainerInspection]) -> dict[str
 
     app_c = by_svc.get("app")
     if app_c is not None:
-        app_forbidden = sorted({"sentinel_permit_key", "pg_superuser_password"} & set(app_c.secrets))
+        app_forbidden = sorted(
+            {
+                "sentinel_permit_key",
+                "sentinel_dsn",
+                "sentinel_rpc_keys",
+                "egress_static_tokens",
+                "pg_superuser_password",
+            }
+            & set(app_c.secrets)
+        )
         if app_forbidden:
             violations.append(f"app:forbidden_secrets={','.join(app_forbidden)}")
 

@@ -1801,9 +1801,12 @@ class PlaywrightBrowserWorker:
                     task_id=task_id,
                 )
         finally:
-            if not restore_lock.locked() and session_id not in self._pages:
-                if self._restore_locks.get(session_id) is restore_lock:
-                    self._restore_locks.pop(session_id, None)
+            if (
+                not restore_lock.locked()
+                and session_id not in self._pages
+                and self._restore_locks.get(session_id) is restore_lock
+            ):
+                self._restore_locks.pop(session_id, None)
 
     async def observe(self, session_id: str, *, tab_id: str | None = None) -> str:
         async with self._session_guard(session_id):

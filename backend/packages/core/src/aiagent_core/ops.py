@@ -161,10 +161,7 @@ REQUIRED_RUNTIME_CONTAINERS: tuple[str, ...] = (
     "cell",
 )
 BOOTSTRAP_REQUIRED_IMAGES: tuple[str, ...] = (
-    "migrate",
-    "api",
-    "runtime",
-    "gateways",
+    "all",
     "sentinel",
     "cell",
 )
@@ -2713,7 +2710,9 @@ def cold_bootstrap(
             msg = f"DATABASE_READY failed: postgres failed to become healthy: {pg_res.stderr.strip()[-400:]}"
             transition("FAILED", {"stage": "DATABASE_READY", "reason": msg})
             raise OpsError(msg)
-        mig_up = builder.compose("up", "--exit-code-from", "migrate", "migrate")
+        mig_up = builder.compose(
+            "run", "--rm", "--no-deps", "--entrypoint", "python", "app", "-m", "aiagent_core.migrate", "up"
+        )
         mig_res = exec_cmd(mig_up, eff_env, 180)
         if mig_res.returncode != 0:
             msg = f"DATABASE_READY failed: migrate exited {mig_res.returncode}: {mig_res.stderr.strip()[-400:]}"
@@ -2727,7 +2726,7 @@ def cold_bootstrap(
         ctrl_res = exec_cmd(ctrl_up, eff_env, 240)
         if ctrl_res.returncode != 0:
             diag_logs = exec_cmd(
-                builder.compose("logs", "--tail", "25", "model-gateway", "tool-gateway"),
+                builder.compose("logs", "--tail", "25", "app", "sentinel"),
                 eff_env,
                 20,
             )
@@ -2924,7 +2923,7 @@ def cold_bootstrap(
         if needs_setup:
             if not prov["realProviderConfigured"]:
                 next_steps.append(
-                    f"Populate an LLM API key file (e.g. {paths.secrets_dir / 'anthropic_api_key'}) and restart model-gateway."
+                    f"Populate an LLM API key file (e.g. {paths.secrets_dir / 'anthropic_api_key'}) and restart app."
                 )
             if owner_unregistered:
                 next_steps.append("Complete initial owner registration via the setup console or `aiagent-admin`.")

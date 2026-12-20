@@ -10,7 +10,7 @@
 #
 # Image naming contract (unified across local builds, GHCR, and deploy/compose/compose.yaml):
 #   ${AIAGENT_IMAGE_PREFIX:-aiagent}/<service>:${TAG:-dev}
-#   Services (8 default): api, runtime, gateways, sentinel, migrate, cell, device-gateway, all
+#   Services (4 default): all, sentinel, cell, device-gateway
 #   Optional (--with-asr): asr (Kanaria Native ASR CPU-only worker)
 #
 # Respects DOCKER_CONTEXT / AIAGENT_DOCKER_CONTEXT / --docker-context consistently.

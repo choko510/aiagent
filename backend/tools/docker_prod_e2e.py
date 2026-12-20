@@ -876,7 +876,7 @@ class ProdComposeE2EHarness:
         return {"postgresHealthy": True, "serverVersion": pg_version}
 
     def step_07_run_migrations_schema_62(self) -> dict[str, Any]:
-        mig = self._dc("run", "--rm", "migrate", timeout_s=180)
+        mig = self._dc("run", "--rm", "--no-deps", "--entrypoint", "sh", "app", "-c", "python -m aiagent_core.migrate up && python -m aiagent_core.admin logins", timeout_s=180)
         if mig.returncode != 0:
             raise RuntimeError(f"migrate failed: {mig.stderr.strip() or mig.stdout.strip()}")
 
@@ -1069,7 +1069,7 @@ class ProdComposeE2EHarness:
             "--no-deps",
             "--entrypoint",
             "python",
-            "migrate",
+            "app",
             "-m",
             "aiagent_core.admin",
             "tenant",
@@ -1330,7 +1330,7 @@ class ProdComposeE2EHarness:
             dbg_proc = self._dc(
                 "exec",
                 "-T",
-                "tool-gateway",
+                "app",
                 "python",
                 "-c",
                 (
@@ -1507,7 +1507,7 @@ class ProdComposeE2EHarness:
         if not any(str(it.get("id") or it.get("memoryId")) == memory_id for it in items):
             raise RuntimeError(f"created memoryId {memory_id} not found in GET memory response: {items}")
 
-        relay_ps = self._dc("ps", "--status", "running", "-q", "relay", timeout_s=30)
+        relay_ps = self._dc("ps", "--status", "running", "-q", "app", timeout_s=30)
         if relay_ps.returncode != 0 or not relay_ps.stdout.strip():
             raise RuntimeError(f"relay container not running: {relay_ps.stderr.strip()}")
         relay_db = self._dc(

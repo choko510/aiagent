@@ -1020,11 +1020,11 @@ def test_hf01_cloudflared_distroless_and_hf02_tool_gateway_proxy_cidr() -> None:
     assert "TUNNEL_TOKEN" not in cf_yaml
 
     dg_yaml = (REPO_ROOT / "deploy" / "compose" / "compose.device-gateway.yaml").read_text(encoding="utf-8")
-    # HF-02: tool-gateway must have AIAGENT_TRUSTED_PROXY_CIDRS wired so DeviceExecutor registers in production
-    tg_section = dg_yaml.split("  tool-gateway:", 1)[1].split("  device-gateway:", 1)[0]
-    assert "AIAGENT_TRUSTED_PROXY_CIDRS:" in tg_section
-    assert "AIAGENT_DEVICE_CONTROL_SIGNING_KEY_FILE: /run/secrets/device_control_signing_key" in tg_section
-    assert "AIAGENT_DEVICE_GATEWAY_RPC_KEY_FILE: /run/secrets/tool_device_rpc_key" in tg_section
+    # HF-02: app (tool-gateway) must have AIAGENT_TRUSTED_PROXY_CIDRS wired so DeviceExecutor registers in production
+    app_section = dg_yaml.split("  app:", 1)[1].split("  device-gateway:", 1)[0]
+    assert "AIAGENT_TRUSTED_PROXY_CIDRS:" in app_section
+    assert "AIAGENT_DEVICE_CONTROL_SIGNING_KEY_FILE: /run/secrets/device_control_signing_key" in app_section
+    assert "AIAGENT_TOOL_DEVICE_GATEWAY_RPC_KEY_FILE: /run/secrets/tool_device_rpc_key" in app_section
 
 
 def test_hf04_hf06_transactional_rollback_corrupted_config_and_subnet_conflicts(tmp_path: Path) -> None:

@@ -297,7 +297,7 @@ def test_r1_03_cold_bootstrap_state_machine_non_circular_lifecycle(tmp_path: Pat
             assert iso_data["attestationPhase"] == "bootstrap-probe"
             started_services.append("postgres")
             return ops.subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-        if "up" in cmd and "migrate" in cmd:
+        if "run" in cmd and "aiagent_core.migrate" in cmd:
             started_services.append("migrate")
             return ops.subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
         if "up" in cmd and "sentinel" in cmd:
@@ -528,7 +528,7 @@ def _make_healthy_mock_runner(compose_dir: Path, *, fail_migrate: bool = False, 
         if "up" in norm and "postgres" in norm:
             started_services.append("postgres")
             return ops.subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-        if "up" in norm and "migrate" in norm:
+        if "run" in norm and "aiagent_core.migrate" in norm:
             if fail_migrate:
                 return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="migration 0042 failed: syntax error")
             started_services.append("migrate")

@@ -24,10 +24,6 @@ services:
       AIAGENT_MODEL_CONSENT: "*:anthropic"
       AIAGENT_MODEL_RATES_JSON: '{"claude-sonnet-5-5":{"inputMicroUsdPer1M":3000000,"outputMicroUsdPer1M":15000000}}'
     volumes:
-      - ${AIAGENT_ATTESTATION_HOST_DIR:-./attestation}:/run/aiagent/attestation:ro
-      - memory_tombstones:/var/lib/aiagent/memory-tombstones
-      - privacy_storage:/var/lib/aiagent/privacy-storage
-      - embedding_models:/var/lib/aiagent/embedding-models
       - ${AIAGENT_E2E_CA_BUNDLE_FILE:-./e2e-ca-bundle.pem}:${AIAGENT_E2E_CERTIFI_PATH:-/opt/venv/lib/python3.13/site-packages/certifi/cacert.pem}:ro
 
   e2e-world:

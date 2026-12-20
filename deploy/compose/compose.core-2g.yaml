@@ -49,7 +49,7 @@ services:
       AIAGENT_BROWSER_MAX_SESSIONS: "1"
     deploy:
       resources:
-        limits: {cpus: "1.5", memory: 1024m, pids: 384}
+        limits: {cpus: "1.5", memory: 1024m, pids: 512}
 
   cell:
     environment:

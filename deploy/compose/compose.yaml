@@ -161,6 +161,7 @@ services:
 
   app:  # Consolidated control plane: migrate + model-gateway + tool-gateway + api + relay + runtime
     <<: *hardening
+    init: true
     image: ${AIAGENT_IMAGE_PREFIX:-aiagent}/all:${TAG:-dev}
     networks: [db, rpc, sandbox-rpc]
     depends_on:

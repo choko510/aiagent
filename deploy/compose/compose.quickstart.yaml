@@ -141,6 +141,7 @@ services:
 
   app:
     <<: *hardening
+    init: true
     networks: [db, rpc, sandbox-rpc]
     depends_on:
       init: {condition: service_completed_successfully}

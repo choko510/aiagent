@@ -254,10 +254,9 @@ def test_phase7_production_compose_rpc_and_secret_separation() -> None:
     assert "api_tool_rpc_key" in api_info["secrets"]
     assert "preview_attestation_key" in api_info["secrets"]
     assert "github_binding_tokens" not in api_info["secrets"]
-    assert "sandbox_grant_key" not in api_info["secrets"]
-    assert "sandbox_rpc_key" not in api_info["secrets"]
-    assert "preview_capability_key" not in api_info["secrets"]
-    assert api_info["tg_ep"] == "tcp:tool-gateway:7102"
+    assert "sentinel_permit_key" not in api_info["secrets"]
+    assert "pg_superuser_password" not in api_info["secrets"]
+    assert api_info["tg_ep"] == "tcp:127.0.0.1:7102"
     # Authenticated RPC reached real ToolGateway service (NOT_FOUND for nonexistent intent, NOT auth error!)
     assert api_info["rpc_code"] == "NOT_FOUND", api_info
 
@@ -265,7 +264,7 @@ def test_phase7_production_compose_rpc_and_secret_separation() -> None:
     r_tg = dc(
         "exec",
         "-T",
-        "tool-gateway",
+        "app",
         "python",
         "-c",
         (
@@ -376,7 +375,7 @@ def test_phase7_production_compose_rpc_and_secret_separation() -> None:
         r_e2e_dbg = dc(
             "exec",
             "-T",
-            "tool-gateway",
+            "app",
             "python",
             "-c",
             (
