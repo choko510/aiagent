@@ -10874,6 +10874,7 @@ pub mod wasm_net {
     ) {
         spawn_local(async move {
             // Poll download progress every 2 seconds (up to 10 minutes = 300 polls).
+            let mut consecutive_failures: u32 = 0;
             for _ in 0..300u32 {
                 gloo_sleep_ms(2000).await;
                 let mut still_active = false;
@@ -10884,17 +10885,19 @@ pub mod wasm_net {
                 if !still_active {
                     return;
                 }
-                if let Ok(poll_req) = build_workspace_api_request(
+                let Ok(poll_req) = build_workspace_api_request(
                     &origin,
                     HttpMethod::Get,
                     client_transport::routes::ROUTE_EMBEDDING_MODELS,
                     None,
                     None,
                     None,
-                ) && let Ok((status, Some(val))) =
-                    execute_api_json::<serde_json::Value>(&poll_req).await
-                    && (200..300).contains(&status)
-                {
+                ) else {
+                    return;
+                };
+                match execute_api_json::<serde_json::Value>(&poll_req).await {
+                    Ok((status, Some(val))) if (200..300).contains(&status) => {
+                        consecutive_failures = 0;
                     let mut done = false;
                     with_ctrl(&mut |c| {
                         if c.state.session.scope.session_epoch != epoch
@@ -10953,6 +10956,36 @@ pub mod wasm_net {
                     patch_ui();
                     if done {
                         return;
+                    }
+                    }
+                    Ok((status, _)) if status == 401 || status == 403 => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch
+                                && c.state.workspace.local_embedding_models.poll_generation == my_gen
+                            {
+                                c.state.workspace.local_embedding_models.feedback =
+                                    Some("認証エラーのため進捗確認を停止しました。再ログインしてください。".to_string());
+                                c.state.workspace.local_embedding_models.feedback_is_error = true;
+                            }
+                        });
+                        patch_ui();
+                        return;
+                    }
+                    _ => {
+                        consecutive_failures = consecutive_failures.saturating_add(1);
+                        if consecutive_failures >= 5 {
+                            with_ctrl(&mut |c| {
+                                if c.state.session.scope.session_epoch == epoch
+                                    && c.state.workspace.local_embedding_models.poll_generation == my_gen
+                                {
+                                    c.state.workspace.local_embedding_models.feedback =
+                                        Some("進捗の取得に連続して失敗したため監視を停止しました。「再読み込み」で状態を確認してください。".to_string());
+                                    c.state.workspace.local_embedding_models.feedback_is_error = true;
+                                }
+                            });
+                            patch_ui();
+                            return;
+                        }
                     }
                 }
             }

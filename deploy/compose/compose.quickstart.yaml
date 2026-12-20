@@ -274,9 +274,9 @@ services:
     volumes:
       - quickstart_secrets:/run/secrets:ro
       - memory_tombstones:/var/lib/aiagent/memory-tombstones:ro
-      - embedding_models:/var/lib/aiagent/embedding-models
+      - embedding_models:/var/lib/aiagent/embedding-models:ro
     command: ["python", "-m", "aiagent_gateways.servers", "model"]
-    deploy: {resources: {limits: {cpus: "0.75", memory: 384m, pids: 256}}}
+    deploy: {resources: {limits: {cpus: "0.75", memory: 1536m, pids: 256}}}
 
   tool-gateway:
     <<: *hardening

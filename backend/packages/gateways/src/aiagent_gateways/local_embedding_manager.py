@@ -20,6 +20,7 @@ import argparse
 import errno
 import fcntl
 import hashlib
+import hmac
 import http.client
 import ipaddress
 import json
@@ -636,6 +637,15 @@ class LocalEmbeddingModelManager:
         p = self._get_progress_snapshot(model_id)
         return p is not None and p.state in {"downloading", "verifying"}
 
+    def mark_download_starting(self, model_id: str) -> None:
+        manifest = self.get_manifest(model_id)
+        self._set_progress(
+            model_id,
+            state="downloading",
+            downloaded_bytes=0,
+            total_bytes=manifest.total_size_bytes,
+        )
+
     def _manifest_file_path(self, model_dir: Path) -> Path:
         return self._safe_file_path(model_dir, "manifest.json")
 
@@ -767,7 +777,7 @@ class LocalEmbeddingModelManager:
                     status_code=500,
                 )
             digest = hasher.hexdigest()
-            if digest != spec.sha256.lower():
+            if not hmac.compare_digest(digest, spec.sha256.lower()):
                 raise EmbeddingModelManagerError(
                     "MODEL_CORRUPT",
                     f"SHA-256 mismatch for {spec.filename!r}",
@@ -816,6 +826,10 @@ class LocalEmbeddingModelManager:
 
             try:
                 model_dir.mkdir(parents=True, exist_ok=True)
+                for orphan in model_dir.glob(".*.part"):
+                    if orphan.is_file() and not orphan.is_symlink():
+                        with _suppress_oserror():
+                            orphan.unlink(missing_ok=True)
                 files_to_download: list[EmbeddingModelFileSpec] = []
                 already_valid_bytes = 0
                 for spec in manifest.files:
@@ -823,7 +837,7 @@ class LocalEmbeddingModelManager:
                     if (
                         fpath.is_file()
                         and fpath.stat().st_size == spec.size_bytes
-                        and _sha256_file(fpath) == spec.sha256.lower()
+                        and hmac.compare_digest(_sha256_file(fpath), spec.sha256.lower())
                     ):
                         already_valid_bytes += spec.size_bytes
                     else:
@@ -875,8 +889,9 @@ class LocalEmbeddingModelManager:
                     total_bytes=total_bytes,
                 )
                 # If no active model selection has been recorded yet, default to the newly installed model.
-                if self.get_active_model_id() is None:
-                    self._write_active_model_id(model_id)
+                with self._acquire_active_model_lock():
+                    if self.get_active_model_id() is None:
+                        self._write_active_model_id(model_id)
                 return model_dir
             except EmbeddingModelManagerError as exc:
                 self._set_progress(
@@ -925,12 +940,31 @@ class LocalEmbeddingModelManager:
                 return False
             shutil.rmtree(model_dir)
             self._set_progress(model_id, state="idle", downloaded_bytes=0, total_bytes=0)
-            if self.get_active_model_id() == model_id:
-                self._clear_active_model_id()
+            with self._acquire_active_model_lock():
+                if self.get_active_model_id() == model_id:
+                    self._clear_active_model_id()
             return True
 
     def _active_model_file(self) -> Path:
         return self._cache_dir / _ACTIVE_MODEL_FILENAME
+
+    @contextmanager
+    def _acquire_active_model_lock(self) -> Iterator[None]:
+        locks_dir = self._cache_dir / ".locks"
+        locks_dir.mkdir(parents=True, exist_ok=True)
+        lock_path = locks_dir / "_active_model.lock"
+        if lock_path.is_symlink():
+            raise EmbeddingModelManagerError(
+                "PATH_TRAVERSAL", "Active model lock path must not be a symlink", status_code=400
+            )
+        with open(lock_path, "a+", encoding="utf-8") as lock_fh:
+            if fcntl is not None:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                if fcntl is not None:
+                    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
     def get_active_model_id(self) -> str | None:
         path = self._active_model_file()
@@ -983,7 +1017,8 @@ class LocalEmbeddingModelManager:
                     f"Model {model_id!r} must be downloaded before activation",
                     status_code=409,
                 )
-            self._write_active_model_id(model_id)
+            with self._acquire_active_model_lock():
+                self._write_active_model_id(model_id)
             return self._safe_model_dir(model_id)
 
     def resolve_installed_model_dir(self, preferred_model_id: str | None = None) -> tuple[str, Path] | None:
