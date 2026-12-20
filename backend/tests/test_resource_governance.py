@@ -206,19 +206,18 @@ def test_res02_compose_overlays_valid_and_within_budget() -> None:
         s = spec.strip().lower()
         return int(s[:-1]) * 1024 if s.endswith("g") else int(s[:-1])
 
-    control_services = ("postgres", "api", "edge", "relay", "runtime", "model-gateway", "tool-gateway", "sentinel")
+    control_services = ("postgres", "sentinel", "app")
     total_2g_control = sum(
         _mem_mib(core_2g["services"][svc]["deploy"]["resources"]["limits"]["memory"]) for svc in control_services
     )
     total_2g_all = total_2g_control + _mem_mib(core_2g["services"]["cell"]["deploy"]["resources"]["limits"]["memory"])
     assert total_2g_control <= 1700
     assert total_2g_all <= 2048
-    assert core_2g["services"]["runtime"]["deploy"]["replicas"] == 1
-    assert core_2g["services"]["runtime"]["environment"]["AIAGENT_WORKER_CONCURRENCY"] == "1"
+    assert core_2g["services"]["app"]["environment"]["AIAGENT_WORKER_CONCURRENCY"] == "1"
     assert "fsync=off" not in (compose_dir / "compose.core-2g.yaml").read_text(encoding="utf-8")
 
-    assert dev_4g["services"]["runtime"]["environment"]["AIAGENT_RESOURCE_PROFILE"] == "development-4g"
-    assert std_8g["services"]["runtime"]["environment"]["AIAGENT_RESOURCE_PROFILE"] == "standard-8g"
+    assert dev_4g["services"]["app"]["environment"]["AIAGENT_RESOURCE_PROFILE"] == "development-4g"
+    assert std_8g["services"]["app"]["environment"]["AIAGENT_RESOURCE_PROFILE"] == "standard-8g"
 
 
 # --------------------------------------------------------------------------- RES-03

@@ -9,11 +9,9 @@
 #         AIAGENT_SEARCH_BACKEND=searxng AIAGENT_SEARCH_URL=https://search.example.com/search
 #   (c) Official external Search API (Brave Search API, no overlay needed):
 #         AIAGENT_SEARCH_PROVIDERS=brave AIAGENT_BRAVE_SEARCH_API_KEY_FILE=/run/secrets/brave_search_api_key
-#       Or multi-provider failover / fanout:
-#         AIAGENT_SEARCH_PROVIDERS=searxng,brave
 
 services:
-  tool-gateway:
+  app:
     environment:
       AIAGENT_SEARCH_BACKEND: ${AIAGENT_SEARCH_BACKEND:-searxng}
       AIAGENT_SEARCH_URL: ${AIAGENT_SEARCH_URL:-http://searxng:8080/search}

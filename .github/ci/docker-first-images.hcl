@@ -1,6 +1,6 @@
-# CI-only Bake targets for Docker-first Self-hosting CI.
-# Mirrors deploy/docker/build.sh (--all) image names, targets, and build args identically,
-# while building all 7 images concurrently with GitHub Actions layer caching (never pushes).
+# CI-only Bake targets for Consolidated 4-Container Docker-first Self-hosting CI.
+# Mirrors deploy/docker/build.sh image names, targets, and build args identically,
+# building all 4 images concurrently with GitHub Actions layer caching (never pushes).
 
 variable "TAG" {
   default = "ci"
@@ -11,54 +11,26 @@ variable "AIAGENT_IMAGE_PREFIX" {
 }
 
 group "all-images" {
-  targets = ["api", "runtime", "gateways", "sentinel", "migrate", "all", "cell", "device-gateway"]
+  targets = ["all", "sentinel", "cell", "device-gateway"]
 }
 
 group "compose-stack" {
-  targets = ["api", "runtime", "gateways", "sentinel", "migrate", "cell", "device-gateway"]
+  targets = ["all", "sentinel", "cell", "device-gateway"]
 }
 
-target "api" {
+target "all" {
   context    = "."
   dockerfile = "deploy/docker/Dockerfile"
   target     = "api-runtime"
   args = {
-    PACKAGES        = "aiagent-api aiagent-browser aiagent-memory aiagent-mcp-adapter aiagent-gateways"
-    INSTALL_BROWSER = "0"
-  }
-  tags       = ["${AIAGENT_IMAGE_PREFIX}/api:${TAG}"]
-  output     = ["type=docker"]
-  cache-from = ["type=gha,scope=df-api,timeout=2m"]
-  cache-to   = ["type=gha,scope=df-api,mode=max,timeout=2m,ignore-error=true"]
-}
-
-target "runtime" {
-  context    = "."
-  dockerfile = "deploy/docker/Dockerfile"
-  target     = "runtime-base"
-  args = {
-    PACKAGES        = "aiagent-runtime aiagent-development aiagent-memory aiagent-skills aiagent-automation"
-    INSTALL_BROWSER = "0"
-  }
-  tags       = ["${AIAGENT_IMAGE_PREFIX}/runtime:${TAG}"]
-  output     = ["type=docker"]
-  cache-from = ["type=gha,scope=df-runtime,timeout=2m"]
-  cache-to   = ["type=gha,scope=df-runtime,mode=max,timeout=2m,ignore-error=true"]
-}
-
-target "gateways" {
-  context    = "."
-  dockerfile = "deploy/docker/Dockerfile"
-  target     = "runtime-base"
-  args = {
-    PACKAGES        = "aiagent-gateways aiagent-automation aiagent-sentinel"
+    PACKAGES        = "aiagent-gateways aiagent-sentinel aiagent-api aiagent-runtime aiagent-core aiagent-automation aiagent-development aiagent-event-ingestion aiagent-memory aiagent-connectors aiagent-skills aiagent-mcp-adapter aiagent-browser"
     INSTALL_BROWSER = "auto"
   }
-  tags       = ["${AIAGENT_IMAGE_PREFIX}/gateways:${TAG}"]
+  tags       = ["${AIAGENT_IMAGE_PREFIX}/all:${TAG}"]
   secret     = ["type=env,id=github_token,src=GITHUB_TOKEN"]
   output     = ["type=docker"]
-  cache-from = ["type=gha,scope=df-gateways,timeout=2m"]
-  cache-to   = ["type=gha,scope=df-gateways,mode=max,timeout=2m,ignore-error=true"]
+  cache-from = ["type=gha,scope=df-all,timeout=2m"]
+  cache-to   = ["type=gha,scope=df-all,mode=max,timeout=2m,ignore-error=true"]
 }
 
 target "sentinel" {
@@ -73,35 +45,6 @@ target "sentinel" {
   output     = ["type=docker"]
   cache-from = ["type=gha,scope=df-sentinel,timeout=2m"]
   cache-to   = ["type=gha,scope=df-sentinel,mode=max,timeout=2m,ignore-error=true"]
-}
-
-target "migrate" {
-  context    = "."
-  dockerfile = "deploy/docker/Dockerfile"
-  target     = "runtime-base"
-  args = {
-    PACKAGES        = "aiagent-core aiagent-automation aiagent-event-ingestion aiagent-memory aiagent-connectors"
-    INSTALL_BROWSER = "0"
-  }
-  tags       = ["${AIAGENT_IMAGE_PREFIX}/migrate:${TAG}"]
-  output     = ["type=docker"]
-  cache-from = ["type=gha,scope=df-migrate,timeout=2m"]
-  cache-to   = ["type=gha,scope=df-migrate,mode=max,timeout=2m,ignore-error=true"]
-}
-
-target "all" {
-  context    = "."
-  dockerfile = "deploy/docker/Dockerfile"
-  target     = "api-runtime"
-  args = {
-    PACKAGES        = "aiagent-gateways aiagent-sentinel aiagent-api aiagent-runtime aiagent-core"
-    INSTALL_BROWSER = "auto"
-  }
-  tags       = ["${AIAGENT_IMAGE_PREFIX}/all:${TAG}"]
-  secret     = ["type=env,id=github_token,src=GITHUB_TOKEN"]
-  output     = ["type=docker"]
-  cache-from = ["type=gha,scope=df-all,timeout=2m"]
-  cache-to   = ["type=gha,scope=df-all,mode=max,timeout=2m,ignore-error=true"]
 }
 
 target "cell" {

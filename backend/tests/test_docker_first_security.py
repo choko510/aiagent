@@ -35,7 +35,16 @@ def _make_healthy_containers() -> list[docker_attestation.ContainerInspection]:
             if svc == "sentinel"
             else ("aiagent_db", "aiagent_rpc"),
             mounts=("/etc/aiagent/isolation.json",),
-            secrets=("api_dsn", "api_model_rpc_key") if svc == "api" else (f"{svc}_dsn",),
+            secrets=(
+                "api_dsn",
+                "api_model_rpc_key",
+                "model_gateway_dsn",
+                "model_gateway_rpc_keys",
+                "tool_gateway_dsn",
+                "tool_gateway_rpc_keys",
+            )
+            if svc == "app"
+            else (f"{svc}_dsn",),
             memory_limit=512 * 1024 * 1024,
             pids_limit=256,
         )
@@ -411,7 +420,7 @@ def test_r1_05_attestation_binding_fields_and_mismatch_rejection(
     assert signed["effectiveComposeSha256"] == compose_sha
     assert signed["attestationPhase"] == "bootstrap-probe"
     assert len(signed["networkSecurityConfigSha256"]) == 64
-    assert "api" in signed["containerIdentities"] and "cell" in signed["containerIdentities"]
+    assert "app" in signed["containerIdentities"] and "cell" in signed["containerIdentities"]
 
     ok, failures = docker_attestation.validate_docker_attestation(
         signed,
@@ -522,15 +531,8 @@ def test_r1_05_active_enforcement_probes_with_injectable_runner() -> None:
     import subprocess
 
     containers = _make_healthy_containers()
-    # Add required RPC secrets to model-gateway and tool-gateway for probe_rpc_authentication
-    updated: list[docker_attestation.ContainerInspection] = []
-    for c in containers:
-        if c.service == "model-gateway":
-            updated.append(replace(c, secrets=("model_gateway_dsn", "model_gateway_rpc_keys")))
-        elif c.service == "tool-gateway":
-            updated.append(replace(c, secrets=("tool_gateway_dsn", "tool_gateway_rpc_keys")))
-        else:
-            updated.append(c)
+    # Consolidated `app` already holds model_gateway_rpc_keys and tool_gateway_rpc_keys.
+    updated: list[docker_attestation.ContainerInspection] = list(containers)
 
     def passing_runner(cmd: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
         script = cmd[-1]
@@ -1003,12 +1005,7 @@ def test_r2_02_cross_task_cgroup_seccomp_and_rpc_phase_probes() -> None:
 
     # 4. RPC verification: NEVER marks PASS during bootstrap; verifies live rejection in full-runtime
     containers = _make_healthy_containers()
-    updated = [
-        replace(c, secrets=("model_gateway_dsn", "model_gateway_rpc_keys"))
-        if c.service == "model-gateway"
-        else (replace(c, secrets=("tool_gateway_dsn", "tool_gateway_rpc_keys")) if c.service == "tool-gateway" else c)
-        for c in containers
-    ]
+    updated = list(containers)
     rpc_boot = docker_attestation.probe_rpc_authentication(
         updated, base_cmd=["docker", "compose", "-p", "aiagent"], runner=full_runner, run_live_rpc_probe=False
     )
@@ -1302,8 +1299,8 @@ def test_r3_02_mandatory_bindings_engine_generation_rollback_and_self_cid(
         expected_engine_identity="engine-r3-host",
         expected_network_security_config_sha256=base_att["networkSecurityConfigSha256"],
         expected_deployment_generation=2,
-        expected_service_name="api",
-        expected_self_container_id="api-12345678",
+        expected_service_name="app",
+        expected_self_container_id="app-12345678",
         min_generation=3,
     )
     assert ok is True and fail == ()
@@ -1432,11 +1429,11 @@ def test_r3_02_ed25519_key_separation_gen_secrets_probe_and_compose(tmp_path: Pa
     # probe_secret_non_exposure rejects attestation_signing_key on ANY container (control or untrusted)
     base = _make_healthy_containers()
     bad_ctrl = [
-        replace(c, secrets=(*c.secrets, "attestation_signing_key")) if c.service == "runtime" else c for c in base
+        replace(c, secrets=(*c.secrets, "attestation_signing_key")) if c.service == "app" else c for c in base
     ]
     sec_ctrl = docker_attestation.probe_secret_non_exposure(bad_ctrl)
     assert sec_ctrl["ok"] is False
-    assert any("runtime:forbidden_secrets=attestation_signing_key" in v for v in sec_ctrl["violations"])
+    assert any("app:forbidden_secrets=attestation_signing_key" in v for v in sec_ctrl["violations"])
 
     bad_cell = [replace(c, secrets=(*c.secrets, "attestation_signing_key")) if c.service == "cell" else c for c in base]
     sec_cell = docker_attestation.probe_secret_non_exposure(bad_cell)

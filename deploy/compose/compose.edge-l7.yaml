@@ -1,49 +1,62 @@
 # Universal L7 Edge overlay (ADR-046, R1/R10-01/R11-04)
-# Replaces the legacy L4 TCP forwarder with a minimal-footprint Nginx L7 edge (~6-12 MiB RSS,
-# fitting within the 48m `core-2g` budget) with zero secrets and pinned proxy networks.
+# Disables Sentinel's built-in L4 TCP forwarder and adds a minimal-footprint Nginx L7 edge
+# (~6-12 MiB RSS, fitting within the 48m `core-2g` budget) with zero secrets and pinned proxy networks.
 #
 # Usage:
 #   docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.edge-l7.yaml up -d
 #   docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.core-2g.yaml -f deploy/compose/compose.edge-l7.yaml up -d
 
 networks:
+  web:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${AIAGENT_WEB_SUBNET:-172.30.241.0/28}
   ingress_proxy:
     ipam:
       config:
         - subnet: ${AIAGENT_INGRESS_PROXY_SUBNET:-172.30.242.0/28}
+  edge: {}
 
 services:
+  sentinel:
+    ports: !reset []
+    environment:
+      AIAGENT_INGRESS_LISTEN: ""
+      AIAGENT_INGRESS_TARGET: ""
+
+  app:
+    networks: [db, rpc, sandbox-rpc, web]
+
   edge:
     image: ${AIAGENT_EDGE_NGINX_IMAGE:-nginx:alpine-slim}
     read_only: true
     user: "101:101"
-    cap_drop: !override [ALL]
-    security_opt: !override ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     stop_grace_period: 15s
-    networks: !override
+    networks:
       web:
         ipv4_address: ${AIAGENT_EDGE_WEB_IP:-172.30.241.10}
       ingress_proxy:
         ipv4_address: ${AIAGENT_EDGE_INGRESS_IP:-172.30.242.2}
       edge: {}
-    ports: !override ["${AIAGENT_BIND_HOST:-127.0.0.1}:${AIAGENT_PORT:-8080}:8080"]
+    ports: ["${AIAGENT_BIND_HOST:-127.0.0.1}:${AIAGENT_PORT:-8080}:8080"]
     depends_on:
-      api: {condition: service_healthy}
-    secrets: !reset []
-    environment: !override
-      AIAGENT_API_UPSTREAM: ${AIAGENT_API_UPSTREAM:-http://api:8080}
+      app: {condition: service_healthy}
+    environment:
+      AIAGENT_API_UPSTREAM: ${AIAGENT_API_UPSTREAM:-http://app:8080}
       AIAGENT_DEVICE_GATEWAY_UPSTREAM: ${AIAGENT_DEVICE_GATEWAY_UPSTREAM:-http://device-gateway:8443}
       AIAGENT_EDGE_TRUSTED_PROXY_CIDR: ${AIAGENT_EDGE_TRUSTED_PROXY_CIDR:-127.0.0.1/32}
       NGINX_ENVSUBST_FILTER: "^AIAGENT_"
-    volumes: !override
+    volumes:
       - ../ingress/edge/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
-    tmpfs: !override
+    tmpfs:
       - "/tmp:size=16m,mode=1777"
       - "/var/cache/nginx:size=16m,mode=1777"
       - "/var/run:size=4m,mode=1777"
       - "/etc/nginx/conf.d:size=4m,mode=1777"
-    command: !reset []
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/healthz || exit 1"]
       interval: 15s

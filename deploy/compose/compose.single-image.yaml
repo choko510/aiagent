@@ -8,21 +8,9 @@
 #     -f deploy/compose/compose.device-gateway.yaml -f deploy/compose/compose.single-image.yaml --profile device up -d
 
 services:
-  migrate:
-    image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
-  api:
-    image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
-  edge:
-    image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
-  relay:
-    image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
-  runtime:
-    image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
-  model-gateway:
-    image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
-  tool-gateway:
-    image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
   sentinel:
+    image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
+  app:
     image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
   cell:
     image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
