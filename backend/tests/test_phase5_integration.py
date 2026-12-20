@@ -4421,7 +4421,7 @@ def test_takeover_storage_state_expiry_samesite_host_domain_and_prepost_verify_u
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Set-Cookie", "expired_now=dead; Path=/; Max-Age=0; Secure")
                 self.send_header("Set-Cookie", "past_exp=dead2; Path=/; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Secure")
-                self.send_header("Set-Cookie", "short_strict=s1; Path=/; Max-Age=2; SameSite=Strict; Secure; HttpOnly")
+                self.send_header("Set-Cookie", "short_strict=s1; Path=/; Max-Age=6; SameSite=Strict; Secure; HttpOnly")
                 self.send_header("Set-Cookie", "long_lax=s2; Path=/; Max-Age=120; SameSite=lax; Secure")
                 self.send_header("Set-Cookie", "invalid_ss=s3; Path=/; SameSite=bogus; Secure")
                 self.send_header("Set-Cookie", "bad_none=s4; Path=/; SameSite=None")
@@ -4597,8 +4597,9 @@ def test_takeover_storage_state_expiry_samesite_host_domain_and_prepost_verify_u
                 assert exp_by_name["short_strict"]["sameSite"] == "Strict"
                 assert float(exp_by_name["short_strict"]["expires"]) > 0.0
 
-                # Wait past short_strict Max-Age=2 and verify Chromium rejects expired cookie on restore
-                await asyncio.sleep(2.4)
+                # Wait past short_strict Max-Age=6 and verify browser rejects expired cookie on restore
+                wait_s = max(0.5, float(by_name["short_strict"]["expires"]) - time.time() + 0.5)
+                await asyncio.sleep(wait_s)
                 await worker.restore_storage_state(sid, storage_state)
                 root_after = await worker.cookies_for_url(sid, f"https://example.test:{port}/")
                 assert "short_strict=" not in root_after

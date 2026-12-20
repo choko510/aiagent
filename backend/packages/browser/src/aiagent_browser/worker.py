@@ -431,6 +431,13 @@ class PlaywrightBrowserWorker:
                 "geoip": False,
                 "window": (1280, 720),
                 "env": sanitized_env,
+                "firefox_user_prefs": {
+                    "dom.ipc.processPrelaunch.enabled": False,
+                    "dom.ipc.processCount": 1,
+                    "dom.ipc.processCount.webIsolated": 1,
+                    "media.rdd-process.enabled": False,
+                    "media.utility-process.enabled": False,
+                },
             }
             if self._proxy:
                 launch_kwargs["proxy"] = {"server": self._proxy}

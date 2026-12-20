@@ -311,7 +311,7 @@ services:
     volumes:
       - quickstart_secrets:/run/secrets:ro
     command: ["python", "-m", "aiagent_gateways.servers", "tool"]
-    deploy: {resources: {limits: {cpus: "0.75", memory: 384m, pids: 256}}}
+    deploy: {resources: {limits: {cpus: "0.75", memory: 512m, pids: 384}}}
 
   sentinel:
     <<: *hardening

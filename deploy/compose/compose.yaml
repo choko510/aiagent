@@ -341,7 +341,7 @@ services:
       AIAGENT_BRAVE_SEARCH_API_KEY_FILE: ${AIAGENT_BRAVE_SEARCH_API_KEY_FILE:-}
       AIAGENT_SEARCH_TIMEOUT_SECONDS: ${AIAGENT_SEARCH_TIMEOUT_SECONDS:-15}
     command: ["python", "-m", "aiagent_gateways.servers", "tool"]
-    deploy: {resources: {limits: {cpus: "0.75", memory: 384m, pids: 256}}}
+    deploy: {resources: {limits: {cpus: "0.75", memory: 512m, pids: 384}}}
 
   sentinel:  # permit authority + Trusted Egress proxy: the ONLY service on the `egress` network
     <<: *hardening
